@@ -2173,23 +2173,34 @@ class CampaignStatsV2Service
 
     /**
      * Timezone-accurate summary via covering index (no COUNT DISTINCT / fat joins).
+     * Optional $parentPath scopes totals to an offer/landing nest (proportional child metrics).
      *
+     * @param list<array{dimension: string, value: string}> $parentPath
      * @return array{visitors: int, lp_clicks: int, direct_clicks: int, conversions: int, manual_cost: float, revenue: float}|null
      */
     private function queryLeanSummaryTotals(
         int $campaignId,
         string $utcFrom,
         string $utcTo,
-        CampaignStatsQueryFilters $filters
+        CampaignStatsQueryFilters $filters,
+        array $parentPath = [],
+        string $timezoneOffset = '+00:00'
     ): ?array {
-        $force = '';
-        $idx = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idx && $idx->num_rows > 0) {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
+        [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
+        // Unscoped KPI stays on cover. Offer/landing parents prefer the composite that includes
+        // that column — cover omits offer_id and would force fat lookups under the nest filter.
+        $force = $parentPath !== []
+            ? $this->leanBreakdownForceIndex('offer', $parentPath)
+            : '';
+        if ($force === '') {
+            $idx = $this->db->query(
+                "SELECT 1 FROM information_schema.STATISTICS
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
+                   AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
+            );
+            if ($idx && $idx->num_rows > 0) {
+                $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
+            }
         }
         $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', []);
@@ -2202,7 +2213,7 @@ class CampaignStatsV2Service
                        SUM(CASE WHEN cl.exclude_from_stats = 1 THEN 1 ELSE 0 END) AS bot_clicks,
                        COALESCE(SUM(CASE WHEN cl.exclude_from_stats = 0 THEN cl.cost ELSE 0 END), 0) AS manual_cost
                 FROM clicks cl{$force}
-                WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$filterSql}
+                WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$filterSql}{$parentSql}
             ";
         } else {
             $sql = "
@@ -2212,12 +2223,12 @@ class CampaignStatsV2Service
                        0 AS bot_clicks,
                        COALESCE(SUM(cl.cost), 0) AS manual_cost
                 FROM clicks cl{$force}
-                WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$filterSql}
+                WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$filterSql}{$parentSql}
             ";
         }
 
-        $types = 'iss' . $filterTypes;
-        $params = array_merge([$campaignId, $utcFrom, $utcTo], $filterParams);
+        $types = 'iss' . $filterTypes . $parentTypes;
+        $params = array_merge([$campaignId, $utcFrom, $utcTo], $filterParams, $parentParams);
         $stmt = $this->db->prepare($sql);
         if ($stmt === false) {
             return null;
@@ -2234,7 +2245,7 @@ class CampaignStatsV2Service
                    COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
-            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}
+            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}{$parentSql}
         ";
         $conversions = 0;
         $revenue = 0.0;
@@ -2283,7 +2294,7 @@ class CampaignStatsV2Service
         $parts = CampaignStatsExpressions::groupKeyParts($groupBy, $timezoneOffset);
         $groupExpr = $parts['expr'];
         $labelExpr = $parts['label_expr'];
-        $force = $this->leanBreakdownForceIndex($groupBy);
+        $force = $this->leanBreakdownForceIndex($groupBy, $parentPath);
         $includedSql = '';
         // exclude_from_stats is missing from most dimension indexes; adding it forces
         // fat-row lookups (~13s / 50k). Only apply when the window actually has exclusions.
@@ -2304,10 +2315,14 @@ class CampaignStatsV2Service
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $filterKeys, false);
 
         $dim = CampaignStatsExpressions::unwrapDimensionKey($groupBy);
-        $indexOnlyCounts = in_array($dim, ['adset_name', 'ad_name', 'adset_id', 'ad_id'], true);
+        // Meta generated-column dims: COUNT(*) stays index-only. Offer/landing → token nests
+        // (e.g. Creative ID) cannot use token-daily pre-agg; same COUNT(*) + proportional
+        // metrics avoids fat SUM(lp/cost) + conversions JSON GROUP BY on expand.
+        $indexOnlyCounts = in_array($dim, ['adset_name', 'ad_name', 'adset_id', 'ad_id'], true)
+            || $this->isTokenUnderOfferOrLandingNest($groupBy, $parentPath);
         // Dimension indexes for Meta tokens omit lp_click/cost — aggregating those columns
         // forces fat extra_json row reads (~12s / 50k). COUNT(*) stays index-only; Meta
-        // spend is overlaid after; lp/direct come from a campaign-level cover ratio.
+        // spend is overlaid after; lp/direct come from parent-scoped (or campaign) cover ratio.
         if ($indexOnlyCounts) {
             $sql = "
                 SELECT {$groupExpr} AS group_key
@@ -2367,19 +2382,29 @@ class CampaignStatsV2Service
         $stmt->close();
 
         if ($indexOnlyCounts && $byKey !== []) {
-            // Skip clicks⋈conversions GROUP BY adset_name (forces fat-row reads).
-            $campaignTotals = $this->queryLeanSummaryTotals($campaignId, $utcFrom, $utcTo, $filters);
-            if ($campaignTotals !== null) {
+            // Skip clicks⋈conversions GROUP BY token/JSON (forces fat-row reads).
+            // Nest expands must scope totals to the offer/landing parent — campaign-wide
+            // share would mis-allocate lp/conv under a single offer.
+            $shareParentPath = $this->parentPathIsOnlyOfferOrLanding($parentPath) ? $parentPath : [];
+            $scopedTotals = $this->queryLeanSummaryTotals(
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $filters,
+                $shareParentPath,
+                $timezoneOffset
+            );
+            if ($scopedTotals !== null) {
                 $visitorSum = 0;
                 foreach ($byKey as $row) {
                     $visitorSum += (int) $row['clicks'];
                 }
                 if ($visitorSum > 0) {
-                    $lpTotal = (int) $campaignTotals['lp_clicks'];
-                    $directTotal = (int) $campaignTotals['direct_clicks'];
-                    $manualTotal = (float) $campaignTotals['manual_cost'];
-                    $convTotal = (int) $campaignTotals['conversions'];
-                    $revTotal = (float) $campaignTotals['revenue'];
+                    $lpTotal = (int) $scopedTotals['lp_clicks'];
+                    $directTotal = (int) $scopedTotals['direct_clicks'];
+                    $manualTotal = (float) $scopedTotals['manual_cost'];
+                    $convTotal = (int) $scopedTotals['conversions'];
+                    $revTotal = (float) $scopedTotals['revenue'];
                     foreach ($byKey as &$row) {
                         $share = $row['clicks'] / $visitorSum;
                         $row['lp_clicks'] = (int) round($lpTotal * $share);
@@ -2665,21 +2690,49 @@ class CampaignStatsV2Service
         return $has;
     }
 
-    private function leanBreakdownForceIndex(string $groupBy): string
+    /**
+     * @param list<array{dimension: string, value: string}> $parentPath
+     */
+    private function leanBreakdownForceIndex(string $groupBy, array $parentPath = []): string
     {
-        $dim = CampaignStatsExpressions::unwrapDimensionKey($groupBy);
-        $index = match ($dim) {
-            // Cover index is for count/cost aggregates whose columns it includes.
-            'landing', 'offer', 'date', 'hour', 'week', 'day_of_week' => 'idx_clicks_ts_stats_cover',
-            'adset_name' => 'idx_clicks_campaign_ts_adset_name_value',
-            'ad_name' => 'idx_clicks_campaign_ts_ad_name_value',
-            // Built-in click columns are not in the ts-leading cover or the
-            // region-leading geo index. Forcing those scanned every campaign
-            // in the window. (campaign_id, ts) keeps the read on one campaign.
-            'browser', 'browser_version', 'os', 'os_version', 'device', 'device_brand', 'device_model',
-            'language', 'isp', 'connection_type', 'country', 'region', 'city', 'ip' => 'idx_campaign_ts',
-            default => 'idx_clicks_ts_stats_cover',
-        };
+        // Offer→token expand: cover omits offer_id; force the offer composite so the
+        // parent filter can narrow before JSON_EXTRACT grouping. Does not change L0
+        // (empty parentPath) index choice.
+        $index = null;
+        if ($this->parentPathIsOnlyOfferOrLanding($parentPath)) {
+            $hasOfferParent = false;
+            $hasLandingParent = false;
+            foreach ($parentPath as $parent) {
+                $pDim = (string) ($parent['dimension'] ?? '');
+                if ($pDim === 'offer') {
+                    $hasOfferParent = true;
+                } elseif ($pDim === 'landing') {
+                    $hasLandingParent = true;
+                }
+            }
+            if ($hasOfferParent) {
+                $index = 'idx_clicks_campaign_ts_offer';
+            } elseif ($hasLandingParent) {
+                $index = 'idx_clicks_landing_page_ts';
+            }
+        }
+
+        if ($index === null) {
+            $dim = CampaignStatsExpressions::unwrapDimensionKey($groupBy);
+            $index = match ($dim) {
+                // Cover index is for count/cost aggregates whose columns it includes.
+                'landing', 'offer', 'date', 'hour', 'week', 'day_of_week' => 'idx_clicks_ts_stats_cover',
+                'adset_name' => 'idx_clicks_campaign_ts_adset_name_value',
+                'ad_name' => 'idx_clicks_campaign_ts_ad_name_value',
+                // Built-in click columns are not in the ts-leading cover or the
+                // region-leading geo index. Forcing those scanned every campaign
+                // in the window. (campaign_id, ts) keeps the read on one campaign.
+                'browser', 'browser_version', 'os', 'os_version', 'device', 'device_brand', 'device_model',
+                'language', 'isp', 'connection_type', 'country', 'region', 'city', 'ip' => 'idx_campaign_ts',
+                default => 'idx_clicks_ts_stats_cover',
+            };
+        }
+
         $check = $this->db->query(
             "SELECT 1 FROM information_schema.STATISTICS
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
@@ -2689,7 +2742,56 @@ class CampaignStatsV2Service
             return ' FORCE INDEX (' . $index . ')';
         }
 
+        // Nest preferred index missing — fall back to dim-based choice (empty parentPath).
+        if ($parentPath !== [] && in_array($index, ['idx_clicks_campaign_ts_offer', 'idx_clicks_landing_page_ts'], true)) {
+            return $this->leanBreakdownForceIndex($groupBy, []);
+        }
+
         return '';
+    }
+
+    /**
+     * True when every parent segment is offer or landing (Hermes nest under Offer/LP).
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     */
+    private function parentPathIsOnlyOfferOrLanding(array $parentPath): bool
+    {
+        if ($parentPath === []) {
+            return false;
+        }
+        foreach ($parentPath as $parent) {
+            $dim = (string) ($parent['dimension'] ?? '');
+            if (!in_array($dim, ['offer', 'landing'], true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Token (or Meta ad*) child under offer/landing — no pre-agg grain; use lean COUNT(*).
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     */
+    private function isTokenUnderOfferOrLandingNest(string $groupBy, array $parentPath): bool
+    {
+        if (!$this->parentPathIsOnlyOfferOrLanding($parentPath)) {
+            return false;
+        }
+        $dim = CampaignStatsExpressions::unwrapDimensionKey($groupBy);
+        if (in_array($dim, ['offer', 'landing', 'date', 'hour', 'week', 'day_of_week', 'traffic_source'], true)) {
+            return false;
+        }
+        // Built-in geo/device columns under nest keep the fat path + idx_campaign_ts — not this nest.
+        if (!CampaignStatsExpressions::isNamespacedTokenKey($groupBy)
+            && isset(CampaignStatsExpressions::BUILTIN_COLUMN_MAP[$dim])
+        ) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

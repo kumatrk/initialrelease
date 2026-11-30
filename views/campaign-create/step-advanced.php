@@ -48,7 +48,8 @@ $assetsBase = defined('ASSETS_BASE_URL') ? ASSETS_BASE_URL : '';
         <div id="redirect_rules_container"></div>
         <button type="button" class="btn btn-outline" onclick="addRedirectRule()" style="margin-top: 8px;">+ Add Redirect Rule</button>
         <p class="campaign-form-hint" style="margin-top: 8px;">
-            Rules are evaluated in order. The first matching rule redirects traffic to the specified URL.
+            Rules are evaluated top to bottom (first match wins). Use ↑ ↓ to reorder.
+            For In List / Not In List, separate values with commas or new lines.
         </p>
     </div>
 </details>

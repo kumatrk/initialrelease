@@ -110,6 +110,10 @@ final class CampaignStatsPreAggregateReader
         if (in_array($groupBy, ['offer', 'landing'], true)) {
             return $this->dailySummaryTableExists();
         }
+        if ($groupBy === 'campaign') {
+            // Multi-campaign L0 only — group by summary campaign_id.
+            return $parentPath === [] && $this->dailySummaryTableExists();
+        }
         if ($groupBy === 'date' || $groupBy === 'week' || $groupBy === 'day_of_week') {
             // UTC summary_date / week / weekday — only safe with no parent and UTC-aligned callers.
             return $parentPath === [] && $this->dailySummaryTableExists();
@@ -169,10 +173,11 @@ final class CampaignStatsPreAggregateReader
     }
 
     /**
+     * @param int|list<int> $campaignId
      * @return array{visitors: int, lp_clicks: int, conversions: int, manual_cost: float, revenue: float}|null
      */
     public function querySummaryTotals(
-        int $campaignId,
+        int|array $campaignId,
         string $dateFrom,
         string $dateTo,
         CampaignStatsQueryFilters $filters
@@ -220,11 +225,12 @@ final class CampaignStatsPreAggregateReader
     }
 
     /**
+     * @param int|list<int> $campaignId
      * @param list<array{dimension: string, value: string}> $parentPath
      * @return list<array<string, mixed>>|null
      */
     public function queryBreakdownRows(
-        int $campaignId,
+        int|array $campaignId,
         string $groupBy,
         string $dateFrom,
         string $dateTo,
@@ -235,9 +241,18 @@ final class CampaignStatsPreAggregateReader
             return null;
         }
 
+        $ids = $this->normalizeCampaignIds($campaignId);
+        if ($ids === []) {
+            return [];
+        }
+        // Token paths stay single-campaign only.
+        if (count($ids) > 1 && ($this->isTokenHourlyNest($groupBy, $parentPath) || !in_array($groupBy, ['date', 'week', 'day_of_week', 'offer', 'landing', 'campaign'], true))) {
+            return null;
+        }
+
         if ($this->isTokenHourlyNest($groupBy, $parentPath)) {
             return $this->queryTokenHourlyNestBreakdown(
-                $campaignId,
+                $ids[0],
                 $groupBy,
                 $dateFrom,
                 $dateTo,
@@ -246,18 +261,19 @@ final class CampaignStatsPreAggregateReader
             );
         }
 
-        if (in_array($groupBy, ['date', 'week', 'day_of_week', 'offer', 'landing'], true)) {
+        if (in_array($groupBy, ['date', 'week', 'day_of_week', 'offer', 'landing', 'campaign'], true)) {
             return $this->queryDailySummaryBreakdown($campaignId, $groupBy, $dateFrom, $dateTo, $filters, $parentPath);
         }
 
-        return $this->queryTokenDailyBreakdown($campaignId, $groupBy, $dateFrom, $dateTo, $filters);
+        return $this->queryTokenDailyBreakdown($ids[0], $groupBy, $dateFrom, $dateTo, $filters);
     }
 
     /**
+     * @param int|list<int> $campaignId
      * @return list<array{day: string, visitors: int, lp_clicks: int, conversions: int, manual_cost: float, revenue: float}>
      */
     public function queryChartDailyRows(
-        int $campaignId,
+        int|array $campaignId,
         string $dateFrom,
         string $dateTo,
         CampaignStatsQueryFilters $filters
@@ -314,18 +330,45 @@ final class CampaignStatsPreAggregateReader
     }
 
     /**
+     * @param int|list<int> $campaignId
+     * @return list<int>
+     */
+    private function normalizeCampaignIds(int|array $campaignId): array
+    {
+        if (is_int($campaignId)) {
+            return $campaignId > 0 ? [$campaignId] : [];
+        }
+        $ids = array_values(array_unique(array_filter(array_map('intval', $campaignId), static fn (int $id): bool => $id > 0)));
+        sort($ids);
+
+        return $ids;
+    }
+
+    /**
+     * @param int|list<int> $campaignId
      * @return array{0: string, 1: string, 2: list<mixed>}
      */
     private function summaryWhere(
-        int $campaignId,
+        int|array $campaignId,
         string $dateFrom,
         string $dateTo,
         CampaignStatsQueryFilters $filters,
         array $parentPath = []
     ): array {
-        $sql = 's.campaign_id = ? AND s.summary_date >= ? AND s.summary_date <= ?';
-        $types = 'iss';
-        $params = [$campaignId, $dateFrom, $dateTo];
+        $ids = $this->normalizeCampaignIds($campaignId);
+        if ($ids === []) {
+            return ['1 = 0', '', []];
+        }
+        if (count($ids) === 1) {
+            $sql = 's.campaign_id = ? AND s.summary_date >= ? AND s.summary_date <= ?';
+            $types = 'iss';
+            $params = [$ids[0], $dateFrom, $dateTo];
+        } else {
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $sql = "s.campaign_id IN ({$placeholders}) AND s.summary_date >= ? AND s.summary_date <= ?";
+            $types = str_repeat('i', count($ids)) . 'ss';
+            $params = array_merge($ids, [$dateFrom, $dateTo]);
+        }
 
         if ($filters->trafficSourceId !== null) {
             $sql .= ' AND s.traffic_source_id = ?';
@@ -379,11 +422,12 @@ final class CampaignStatsPreAggregateReader
     }
 
     /**
+     * @param int|list<int> $campaignId
      * @param list<array{dimension: string, value: string}> $parentPath
      * @return list<array<string, mixed>>
      */
     private function queryDailySummaryBreakdown(
-        int $campaignId,
+        int|array $campaignId,
         string $groupBy,
         string $dateFrom,
         string $dateTo,
@@ -391,8 +435,55 @@ final class CampaignStatsPreAggregateReader
         array $parentPath = []
     ): array {
         [$where, $types, $params] = $this->summaryWhere($campaignId, $dateFrom, $dateTo, $filters, $parentPath);
+        if ($types === '' && $params === []) {
+            return [];
+        }
         $optinsSel = $this->dailySummaryHasOptins() ? 'SUM(s.optins) AS optins,' : '0 AS optins,';
         $botClicksSel = $this->dailySummaryHasBotClicks() ? 'SUM(s.bot_clicks) AS bot_clicks,' : '0 AS bot_clicks,';
+
+        if ($groupBy === 'campaign') {
+            $sql = "
+                SELECT COALESCE(CAST(s.campaign_id AS CHAR), 'N/A') AS group_key,
+                       c.name AS group_label,
+                       SUM(s.clicks) AS clicks,
+                       SUM(s.lp_clicks) AS lp_clicks,
+                       SUM(s.direct_clicks) AS direct_clicks,
+                       SUM(s.conversions) AS conversions,
+                       {$optinsSel}
+                       {$botClicksSel}
+                       SUM(s.cost) AS cost,
+                       SUM(s.revenue) AS revenue
+                FROM clicks_daily_summary s
+                LEFT JOIN campaigns c ON c.id = s.campaign_id
+                WHERE {$where}
+                GROUP BY s.campaign_id, c.name
+            ";
+            $stmt = $this->db->prepare($sql);
+            if ($stmt === false) {
+                return [];
+            }
+            $stmt->bind_param($types, ...$params);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            $rows = [];
+            while ($row = $result->fetch_assoc()) {
+                $key = (string) ($row['group_key'] ?? 'N/A');
+                $formatted = CampaignStatsExpressions::formatMetricsRow(
+                    $key,
+                    $row['group_label'] ?? null,
+                    $row
+                );
+                $formatted['group_key'] = $formatted['group'];
+                $formatted['name'] = $formatted['group_label'] ?? $formatted['group'];
+                $direct = (int) ($row['direct_clicks'] ?? 0);
+                $formatted['direct_clicks'] = $direct;
+                $formatted['action_clicks'] = (int) ($row['lp_clicks'] ?? 0) + $direct;
+                $rows[] = $formatted;
+            }
+            $stmt->close();
+
+            return $rows;
+        }
 
         if ($groupBy === 'date') {
             $sql = "

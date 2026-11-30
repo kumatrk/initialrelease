@@ -293,6 +293,15 @@
         const capiLabel = (capiSel && capiSel.value && capiSel.selectedOptions[0])
             ? capiSel.selectedOptions[0].text.trim()
             : '—';
+        const aliasOn = form.querySelector('[name="meta_capi_use_event_source_alias"]');
+        const aliasSel = form.querySelector('[name="meta_capi_event_source_url"]');
+        let capiAliasLabel = 'Off';
+        if (aliasOn && aliasOn.checked) {
+            const aliasOpt = aliasSel && aliasSel.value && aliasSel.selectedOptions[0]
+                ? aliasSel.selectedOptions[0].text.trim()
+                : '';
+            capiAliasLabel = aliasOpt || 'On (no domain selected)';
+        }
         let honeycombSummary = '—';
         const honeyWrap = document.getElementById('honeycomb_binding_fields');
         if (honeyWrap) {
@@ -317,6 +326,7 @@
             '<dt>Referrer privacy</dt><dd>' + escapeHtml(referrerMode) + '</dd>' +
             '<dt>Traffic source</dt><dd>' + escapeHtml(ts) + '</dd>' +
             '<dt>Meta CAPI</dt><dd>' + escapeHtml(capiLabel) + '</dd>' +
+            '<dt>CAPI event source alias</dt><dd>' + escapeHtml(capiAliasLabel) + '</dd>' +
             '<dt>Facebook ad account</dt><dd>' + escapeHtml(fbAcct) + '</dd>' +
             '<dt>Meta campaign</dt><dd>' + escapeHtml(fbCamp) + '</dd>' +
             '<dt>Honeycomb</dt><dd>' + escapeHtml(honeycombSummary) + '</dd>' +
@@ -1050,8 +1060,26 @@
         container.querySelectorAll('.redirect-rule-row').forEach(function (row, idx) {
             const label = row.querySelector('.redirect-rule-number');
             if (label) label.textContent = 'Rule #' + (idx + 1);
+            row.querySelectorAll('input[type="checkbox"]').forEach(function (cb) {
+                const name = cb.getAttribute('name') || '';
+                if (name.indexOf('redirect_rule_execute_on_') === 0) {
+                    cb.setAttribute('name', 'redirect_rule_execute_on_' + idx + '[]');
+                }
+            });
         });
     }
+
+    window.moveRedirectRule = function (btn, direction) {
+        const row = btn.closest('.redirect-rule-row');
+        const container = document.getElementById('redirect_rules_container');
+        if (!row || !container) return;
+        if (direction < 0 && row.previousElementSibling) {
+            container.insertBefore(row, row.previousElementSibling);
+        } else if (direction > 0 && row.nextElementSibling) {
+            container.insertBefore(row.nextElementSibling, row);
+        }
+        updateRedirectRuleNumbers();
+    };
 
     window.updateTokenUrlAppend = function (input) {
         const row = input.closest('.custom-token-row');
@@ -1110,10 +1138,13 @@
         row.className = 'redirect-rule-row';
         row.style.cssText = 'background:#f9f9f9;padding:16px;border:2px solid #ddd;border-radius:4px;margin-bottom:12px;';
         row.innerHTML =
-            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap;">' +
             '<strong class="redirect-rule-number" style="color:var(--accent);">Rule #' + (ruleIndex + 1) + '</strong>' +
+            '<div style="display:flex;gap:6px;align-items:center;">' +
+            '<button type="button" class="btn btn-outline" onclick="moveRedirectRule(this, -1)" style="padding:4px 8px;font-size:12px;" title="Move up" aria-label="Move rule up">↑</button>' +
+            '<button type="button" class="btn btn-outline" onclick="moveRedirectRule(this, 1)" style="padding:4px 8px;font-size:12px;" title="Move down" aria-label="Move rule down">↓</button>' +
             '<button type="button" class="btn btn-outline" onclick="removeRedirectRule(this)" style="padding:4px 8px;font-size:12px;color:#d32f2f;">× Remove</button>' +
-            '</div>' +
+            '</div></div>' +
             '<div style="display:grid;grid-template-columns:2fr 1.5fr 2fr 3fr;gap:12px;margin-bottom:12px;">' +
             '<div><label style="display:block;font-size:12px;font-weight:500;margin-bottom:4px;">Token Name</label>' +
             '<select name="redirect_rule_token[]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;">' + tokenOptionsHtml + '</select></div>' +
@@ -1121,12 +1152,14 @@
             '<select name="redirect_rule_operator[]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;">' +
             '<option value="equals"' + (op === 'equals' ? ' selected' : '') + '>Equals (=)</option>' +
             '<option value="not_equals"' + (op === 'not_equals' ? ' selected' : '') + '>Not Equals (≠)</option>' +
+            '<option value="in_list"' + (op === 'in_list' ? ' selected' : '') + '>In List</option>' +
+            '<option value="not_in_list"' + (op === 'not_in_list' ? ' selected' : '') + '>Not In List</option>' +
             '<option value="contains"' + (op === 'contains' ? ' selected' : '') + '>Contains</option>' +
             '<option value="starts_with"' + (op === 'starts_with' ? ' selected' : '') + '>Starts With</option>' +
             '<option value="ends_with"' + (op === 'ends_with' ? ' selected' : '') + '>Ends With</option>' +
             '</select></div>' +
             '<div><label style="display:block;font-size:12px;font-weight:500;margin-bottom:4px;">Value to Match</label>' +
-            '<input type="text" name="redirect_rule_value[]" value="' + escapeHtml(val) + '" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="Value"></div>' +
+            '<input type="text" name="redirect_rule_value[]" value="' + escapeHtml(val) + '" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="Value (or list: a,b,c)"></div>' +
             '<div><label style="display:block;font-size:12px;font-weight:500;margin-bottom:4px;">Redirect URL</label>' +
             '<input type="url" name="redirect_rule_url[]" value="' + escapeHtml(url) + '" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="https://example.com"></div>' +
             '</div>' +

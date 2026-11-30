@@ -222,6 +222,7 @@ class Campaign
             $this->persistGuard((int)$newId, $data);
             $this->persistEdgeFlags((int)$newId, $data);
             $this->persistCostModel((int)$newId, $data);
+            $this->persistMetaCapiEventSourceAlias((int)$newId, $data);
             \SimpleKuma\Edge\EdgeCampaignSync::hookAfterSave($this->db, (int)$newId);
         }
         if (defined('DEBUG_MODE') && DEBUG_MODE) {
@@ -764,6 +765,7 @@ class Campaign
             $this->persistGuard($id, $data);
             $this->persistEdgeFlags($id, $data);
             $this->persistCostModel($id, $data);
+            $this->persistMetaCapiEventSourceAlias($id, $data);
             \SimpleKuma\Edge\EdgeCampaignSync::hookAfterSave($this->db, $id);
         }
         
@@ -864,6 +866,54 @@ class Campaign
         $stmt->bind_param('si', $model, $campaignId);
         $stmt->execute();
         $stmt->close();
+    }
+
+    /**
+     * Persist Meta CAPI event_source_url alias (migration 113).
+     *
+     * @param array<string, mixed> $data
+     */
+    private function persistMetaCapiEventSourceAlias(int $campaignId, array $data): void
+    {
+        if (!$this->campaignsTableHasMetaCapiEventSourceAlias()) {
+            return;
+        }
+        if (!array_key_exists('meta_capi_use_event_source_alias', $data)
+            && !array_key_exists('meta_capi_event_source_url', $data)
+        ) {
+            return;
+        }
+        $useAlias = !empty($data['meta_capi_use_event_source_alias']) ? 1 : 0;
+        $rawUrl = isset($data['meta_capi_event_source_url']) ? trim((string) $data['meta_capi_event_source_url']) : '';
+        $origin = $rawUrl !== ''
+            ? \SimpleKuma\Tracking\MetaCapiEventSourceUrl::normalizeOrigin($rawUrl)
+            : null;
+        if ($useAlias === 1 && $origin === null) {
+            $useAlias = 0;
+        }
+        // Nullable URL: prepared bind (PHP 8.1+ sends SQL NULL for null vars)
+        $stmt = $this->db->prepare(
+            'UPDATE campaigns SET meta_capi_use_event_source_alias = ?, meta_capi_event_source_url = ? WHERE id = ?'
+        );
+        if (!$stmt) {
+            return;
+        }
+        $urlBind = $origin;
+        $stmt->bind_param('isi', $useAlias, $urlBind, $campaignId);
+        $stmt->execute();
+        $stmt->close();
+    }
+
+    private function campaignsTableHasMetaCapiEventSourceAlias(): bool
+    {
+        static $cached = null;
+        if ($cached !== null) {
+            return $cached;
+        }
+        $result = $this->db->query("SHOW COLUMNS FROM campaigns LIKE 'meta_capi_use_event_source_alias'");
+        $cached = $result && $result->num_rows > 0;
+
+        return $cached;
     }
 
     private function campaignsTableHasCostModel(): bool

@@ -106,6 +106,8 @@ if ($action === 'clone' && $id && $_SERVER['REQUEST_METHOD'] === 'POST') {
             'cost_model' => (($originalCampaign['cost_model'] ?? 'cpc') === 'cpm') ? 'cpm' : 'cpc',
             'min_postback_payout' => $originalCampaign['min_postback_payout'] ?? null,
             'allow_multiple_conversions' => !empty($originalCampaign['allow_multiple_conversions']),
+            'meta_capi_use_event_source_alias' => !empty($originalCampaign['meta_capi_use_event_source_alias']),
+            'meta_capi_event_source_url' => $originalCampaign['meta_capi_event_source_url'] ?? '',
             'fallback_offer_id' => $originalCampaign['fallback_offer_id'] ?? null,
             'inactive_redirect_mode' => $originalCampaign['inactive_redirect_mode'] ?? 'off',
             'inactive_redirect_campaign_id' => $originalCampaign['inactive_redirect_campaign_id'] ?? null,
@@ -531,6 +533,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'min_postback_payout' => (isset($_POST['min_postback_payout']) && $_POST['min_postback_payout'] !== '' && (float)$_POST['min_postback_payout'] >= 0)
             ? (float)$_POST['min_postback_payout'] : null,
         'allow_multiple_conversions' => !empty($_POST['allow_multiple_conversions']),
+        'meta_capi_use_event_source_alias' => !empty($_POST['meta_capi_use_event_source_alias']),
+        'meta_capi_event_source_url' => isset($_POST['meta_capi_event_source_url'])
+            ? trim((string) $_POST['meta_capi_event_source_url']) : '',
         'fallback_offer_id' => !empty($_POST['fallback_offer_id']) ? (int)$_POST['fallback_offer_id'] : null,
         'tags' => !empty($_POST['tags']) ? trim((string)$_POST['tags']) : null,
     ];
@@ -2840,10 +2845,16 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                 $rule = $rule ?? [];
                             ?>
                             <div class="redirect-rule-row" style="background: #f9f9f9; padding: 16px; border: 2px solid #ddd; border-radius: 4px; margin-bottom: 12px;">
-                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                                    <strong style="color: var(--accent);">Rule #<?= $idx + 1 ?></strong>
-                                    <button type="button" class="btn btn-outline" onclick="removeRedirectRule(this)" 
-                                            style="padding: 4px 8px; font-size: 12px; color: #d32f2f;">× Remove</button>
+                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; flex-wrap: wrap;">
+                                    <strong class="redirect-rule-number" style="color: var(--accent);">Rule #<?= $idx + 1 ?></strong>
+                                    <div style="display: flex; gap: 6px; align-items: center;">
+                                        <button type="button" class="btn btn-outline" onclick="moveRedirectRule(this, -1)"
+                                                style="padding: 4px 8px; font-size: 12px;" title="Move up" aria-label="Move rule up">↑</button>
+                                        <button type="button" class="btn btn-outline" onclick="moveRedirectRule(this, 1)"
+                                                style="padding: 4px 8px; font-size: 12px;" title="Move down" aria-label="Move rule down">↓</button>
+                                        <button type="button" class="btn btn-outline" onclick="removeRedirectRule(this)"
+                                                style="padding: 4px 8px; font-size: 12px; color: #d32f2f;">× Remove</button>
+                                    </div>
                         </div>
                                 <div style="display: grid; grid-template-columns: 2fr 1.5fr 2fr 3fr; gap: 12px; margin-bottom: 12px;">
                                     <div>
@@ -2927,6 +2938,8 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                                 style="width: 100%; padding: 8px; border: 2px solid #ddd; border-radius: 4px;">
                                             <option value="equals" <?= ($rule['operator'] ?? '') === 'equals' ? 'selected' : '' ?>>Equals (=)</option>
                                             <option value="not_equals" <?= ($rule['operator'] ?? '') === 'not_equals' ? 'selected' : '' ?>>Not Equals (≠)</option>
+                                            <option value="in_list" <?= ($rule['operator'] ?? '') === 'in_list' ? 'selected' : '' ?>>In List</option>
+                                            <option value="not_in_list" <?= ($rule['operator'] ?? '') === 'not_in_list' ? 'selected' : '' ?>>Not In List</option>
                                             <option value="contains" <?= ($rule['operator'] ?? '') === 'contains' ? 'selected' : '' ?>>Contains</option>
                                             <option value="starts_with" <?= ($rule['operator'] ?? '') === 'starts_with' ? 'selected' : '' ?>>Starts With</option>
                                             <option value="ends_with" <?= ($rule['operator'] ?? '') === 'ends_with' ? 'selected' : '' ?>>Ends With</option>
@@ -2937,7 +2950,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                         <input type="text" name="redirect_rule_value[]" 
                                                value="<?= htmlspecialchars($rule['value'] ?? '', ENT_QUOTES, 'UTF-8') ?>"
                                                style="width: 100%; padding: 8px; border: 2px solid #ddd; border-radius: 4px;"
-                                               placeholder="Value">
+                                               placeholder="Value (or list: a,b,c)">
                                     </div>
                                     <div>
                                         <label style="display: block; font-size: 12px; font-weight: 500; margin-bottom: 4px;">Redirect URL</label>
@@ -2983,7 +2996,8 @@ if ($editCampaign && isset($editCampaign['id'])) {
                             + Add Redirect Rule
                         </button>
                         <div style="font-size: 12px; color: #666; margin-top: 8px;">
-                            💡 Rules are evaluated in order. First matching rule redirects traffic to the specified URL.
+                            Rules are evaluated top to bottom (first match wins). Use ↑ ↓ to reorder.
+                            For <strong>In List</strong> / <strong>Not In List</strong>, put multiple values in one field separated by commas or new lines.
                         </div>
                     </div>
                 </details>
@@ -3524,9 +3538,6 @@ if ($editCampaign && isset($editCampaign['id'])) {
                     <a href="?page=campaigns" class="btn btn-secondary">Cancel</a>
                 </div>
             </form>
-            <?php if (!empty($campaignFixCpmHistoryFormHtml)) {
-                echo $campaignFixCpmHistoryFormHtml;
-            } ?>
             <script>
                 // Slug management functions
                 function addSlugRow() {
@@ -6080,10 +6091,16 @@ if (!empty(\$_GET['click_id'])) {
             newRow.className = 'redirect-rule-row';
             newRow.style.cssText = 'background: #f9f9f9; padding: 16px; border: 2px solid #ddd; border-radius: 4px; margin-bottom: 12px;';
             newRow.innerHTML = `
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                    <strong style="color: var(--accent);">Rule #${ruleIndex + 1}</strong>
-                    <button type="button" class="btn btn-outline" onclick="removeRedirectRule(this)" 
-                            style="padding: 4px 8px; font-size: 12px; color: #d32f2f;">× Remove</button>
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; flex-wrap: wrap;">
+                    <strong class="redirect-rule-number" style="color: var(--accent);">Rule #${ruleIndex + 1}</strong>
+                    <div style="display: flex; gap: 6px; align-items: center;">
+                        <button type="button" class="btn btn-outline" onclick="moveRedirectRule(this, -1)"
+                                style="padding: 4px 8px; font-size: 12px;" title="Move up" aria-label="Move rule up">↑</button>
+                        <button type="button" class="btn btn-outline" onclick="moveRedirectRule(this, 1)"
+                                style="padding: 4px 8px; font-size: 12px;" title="Move down" aria-label="Move rule down">↓</button>
+                        <button type="button" class="btn btn-outline" onclick="removeRedirectRule(this)"
+                                style="padding: 4px 8px; font-size: 12px; color: #d32f2f;">× Remove</button>
+                    </div>
                 </div>
                 <div style="display: grid; grid-template-columns: 2fr 1.5fr 2fr 3fr; gap: 12px; margin-bottom: 12px;">
                     <div>
@@ -6099,6 +6116,8 @@ if (!empty(\$_GET['click_id'])) {
                                 style="width: 100%; padding: 8px; border: 2px solid #ddd; border-radius: 4px;">
                             <option value="equals">Equals (=)</option>
                             <option value="not_equals">Not Equals (≠)</option>
+                            <option value="in_list">In List</option>
+                            <option value="not_in_list">Not In List</option>
                             <option value="contains">Contains</option>
                             <option value="starts_with">Starts With</option>
                             <option value="ends_with">Ends With</option>
@@ -6108,7 +6127,7 @@ if (!empty(\$_GET['click_id'])) {
                         <label style="display: block; font-size: 12px; font-weight: 500; margin-bottom: 4px;">Value to Match</label>
                         <input type="text" name="redirect_rule_value[]" 
                                style="width: 100%; padding: 8px; border: 2px solid #ddd; border-radius: 4px;"
-                               placeholder="Value">
+                               placeholder="Value (or list: a,b,c)">
                     </div>
                     <div>
                         <label style="display: block; font-size: 12px; font-weight: 500; margin-bottom: 4px;">Redirect URL</label>
@@ -6155,15 +6174,33 @@ if (!empty(\$_GET['click_id'])) {
             updateRuleNumbers();
         }
 
+        function moveRedirectRule(button, direction) {
+            const row = button.closest('.redirect-rule-row');
+            const container = document.getElementById('redirect_rules_container');
+            if (!row || !container) return;
+            if (direction < 0 && row.previousElementSibling) {
+                container.insertBefore(row, row.previousElementSibling);
+            } else if (direction > 0 && row.nextElementSibling) {
+                container.insertBefore(row.nextElementSibling, row);
+            }
+            updateRuleNumbers();
+        }
+
         function updateRuleNumbers() {
             const container = document.getElementById('redirect_rules_container');
             if (!container) return;
             const rows = container.querySelectorAll('.redirect-rule-row');
             rows.forEach((row, idx) => {
-                const title = row.querySelector('strong');
+                const title = row.querySelector('.redirect-rule-number') || row.querySelector('strong');
                 if (title) {
                     title.textContent = `Rule #${idx + 1}`;
                 }
+                row.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+                    const name = cb.getAttribute('name') || '';
+                    if (name.indexOf('redirect_rule_execute_on_') === 0) {
+                        cb.setAttribute('name', 'redirect_rule_execute_on_' + idx + '[]');
+                    }
+                });
             });
         }
 

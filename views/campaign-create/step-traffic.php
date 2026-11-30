@@ -92,6 +92,61 @@ use SimpleKuma\Release\TrafficSourceReleaseHelper;
                 Optional. Sends conversions to Meta.
                 <a href="?page=settings&tab=integrations" target="_blank" class="campaign-form-link">Manage integrations</a>
             </div>
+            <?php
+            $capiAliasOn = !empty(cc_input('meta_capi_use_event_source_alias'));
+            $capiAliasUrl = (string) cc_input('meta_capi_event_source_url');
+            $capiAliasNorm = \SimpleKuma\Tracking\MetaCapiEventSourceUrl::normalizeOrigin($capiAliasUrl);
+            $capiAliasMatched = false;
+            $capiAliasDomains = !empty($verifiedTrackingDomains) && is_array($verifiedTrackingDomains)
+                ? $verifiedTrackingDomains
+                : [];
+            ?>
+            <label class="campaign-form-check" style="margin-top: 12px; display: flex; gap: 8px; align-items: flex-start;">
+                <input type="checkbox"
+                       name="meta_capi_use_event_source_alias"
+                       id="meta_capi_use_event_source_alias"
+                       value="1"
+                       <?= $capiAliasOn ? 'checked' : '' ?>
+                       onchange="var w=document.getElementById('meta_capi_event_source_alias_wrap'); if(w){w.style.display=this.checked?'block':'none';}">
+                <span>Use alias domain for CAPI event source</span>
+            </label>
+            <div id="meta_capi_event_source_alias_wrap" style="margin-top: 8px; display: <?= $capiAliasOn ? 'block' : 'none' ?>;">
+                <label class="campaign-form-label" for="meta_capi_event_source_url">Alias tracking domain</label>
+                <select name="meta_capi_event_source_url"
+                        id="meta_capi_event_source_url"
+                        class="campaign-form-input">
+                    <option value="">Select a tracking domain…</option>
+                    <?php foreach ($capiAliasDomains as $capiDomain): ?>
+                        <?php
+                        $capiDomainHost = (string) ($capiDomain['domain'] ?? '');
+                        $capiDomainNorm = \SimpleKuma\Tracking\MetaCapiEventSourceUrl::normalizeOrigin($capiDomainHost);
+                        $capiDomainSelected = ($capiAliasNorm !== null && $capiDomainNorm !== null
+                            && strcasecmp($capiAliasNorm, $capiDomainNorm) === 0);
+                        if ($capiDomainSelected) {
+                            $capiAliasMatched = true;
+                        }
+                        $capiDomainStatusLabel = (($capiDomain['status'] ?? '') === 'verified_manual') ? ' (Manual)' : '';
+                        ?>
+                        <option value="<?= htmlspecialchars($capiDomainHost) ?>"
+                            <?= $capiDomainSelected ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($capiDomainHost) ?><?= $capiDomainStatusLabel ?>
+                        </option>
+                    <?php endforeach; ?>
+                    <?php if ($capiAliasNorm !== null && !$capiAliasMatched): ?>
+                        <option value="<?= htmlspecialchars(rtrim($capiAliasNorm, '/')) ?>" selected>
+                            Saved: <?= htmlspecialchars(parse_url($capiAliasNorm, PHP_URL_HOST) ?: $capiAliasNorm) ?> (not in verified list)
+                        </option>
+                    <?php endif; ?>
+                </select>
+                <div class="campaign-form-hint">
+                    When Meta restricts the offer domain (e.g. Health &amp; Wellness), CAPI uses this
+                    <strong>burnable</strong> Kuma tracking domain as <code>event_source_url</code>.
+                    Prefer a dedicated alias — not your main tracker host and not a subdomain of the restricted offer.
+                    Add domains under
+                    <a href="?page=settings&amp;tab=domains" target="_blank" class="campaign-form-link">Settings → Domains</a>,
+                    then allowlist the alias in Events Manager. If Meta flags it later, swap to another domain here.
+                </div>
+            </div>
         </div>
 
         <div class="campaign-form-meta-col">

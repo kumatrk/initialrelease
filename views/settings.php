@@ -1461,6 +1461,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $errors['general'] = 'Failed to delete clicks: ' . $e->getMessage();
             }
         }
+    } elseif ($action === 'fix_cpm_history') {
+        $activeTab = 'data';
+        $campaignId = (int) ($_POST['campaign_id'] ?? 0);
+        $dateFrom = trim((string) ($_POST['date_from'] ?? ''));
+        $dateTo = trim((string) ($_POST['date_to'] ?? ''));
+        $confirmed = !empty($_POST['confirm_cpm_fix']);
+        $allowRerun = !empty($_POST['allow_cpm_fix_rerun']);
+        if (!$canEditSettings) {
+            $errors['general'] = 'You do not have permission to fix CPM history.';
+        } elseif ($campaignId <= 0) {
+            $errors['general'] = 'Select a campaign before running Fix CPM history.';
+        } elseif (!$confirmed) {
+            $errors['general'] = 'Confirm that costs in this range will be divided by 1000 before running Fix CPM history.';
+        } else {
+            try {
+                $fixer = new \SimpleKuma\Tracking\CampaignCpmCostFixer($db);
+                $result = $fixer->fixHistory($campaignId, $dateFrom, $dateTo, $allowRerun);
+                $success = sprintf(
+                    'CPM history fixed: %d click(s) updated. Cost sum %.6f → %.6f.',
+                    (int) ($result['clicks_updated'] ?? 0) + (int) ($result['archive_updated'] ?? 0),
+                    (float) ($result['old_cost_sum'] ?? 0),
+                    (float) ($result['new_cost_sum'] ?? 0)
+                );
+                // Keep the Fix CPM panel open on the selected campaign
+                $_GET['dm_panel'] = 'fix-cpm';
+                $_GET['dm_campaign'] = (string) $campaignId;
+            } catch (\Throwable $e) {
+                error_log('fix_cpm_history (settings) failed: ' . $e->getMessage());
+                $errors['general'] = 'Failed to fix CPM history: ' . $e->getMessage();
+                $_GET['dm_panel'] = 'fix-cpm';
+                $_GET['dm_campaign'] = (string) $campaignId;
+            }
+        }
     } elseif ($action === 'delete_all_clicks') {
         $activeTab = 'data';
         if (!$canEditSettings) {

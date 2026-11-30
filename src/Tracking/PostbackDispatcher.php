@@ -219,6 +219,11 @@ class PostbackDispatcher
         $hasMinPayoutColumn = SchemaProbe::columnExists($this->db, 'campaigns', 'min_postback_payout');
         $minPayoutSelect = $hasMinPayoutColumn ? 'cp.min_postback_payout,' : 'NULL as min_postback_payout,';
 
+        $hasCapiAlias = SchemaProbe::columnExists($this->db, 'campaigns', 'meta_capi_use_event_source_alias');
+        $capiAliasSelect = $hasCapiAlias
+            ? 'cp.meta_capi_use_event_source_alias, cp.meta_capi_event_source_url,'
+            : '0 as meta_capi_use_event_source_alias, NULL as meta_capi_event_source_url,';
+
         $hasMappingColumn = SchemaProbe::columnExists($this->db, 'facebook_capi_integrations', 'event_mapping_json');
         $mappingSelect = $hasMappingColumn
             ? 'fci.event_mapping_json as fb_event_mapping_json,'
@@ -248,6 +253,7 @@ class PostbackDispatcher
                     cp.campaign_key,
                     cp.facebook_capi_integration_id,
                     " . $minPayoutSelect . "
+                    " . $capiAliasSelect . "
                     cp.google_ads_integration_id,
                     cp.traffic_source_postbacks_json,
                     cp.name as campaign_name,
@@ -293,6 +299,7 @@ class PostbackDispatcher
                     cp.campaign_key,
                     cp.facebook_capi_integration_id,
                     " . $minPayoutSelect . "
+                    " . $capiAliasSelect . "
                     cp.google_ads_integration_id,
                     cp.traffic_source_postbacks_json,
                     cp.name as campaign_name,
@@ -480,10 +487,21 @@ class PostbackDispatcher
         $eventTimeMs = MetaCapiTimestamps::resolveEventTimeMs($conversion);
         $eventTime = (int) floor($eventTimeMs / 1000);
 
-        // event_source_url = offer/landing origin only (scheme+host+port+/), never tracker query strings
+        // event_source_url = offer/landing origin only (scheme+host+port+/), never tracker query strings.
+        // Optional campaign alias (restricted-category / burnable domain) overrides when enabled.
         $eventSourceUrl = null;
+        if (!empty($conversion['meta_capi_use_event_source_alias'])) {
+            $aliasOrigin = MetaCapiEventSourceUrl::normalizeOrigin(
+                isset($conversion['meta_capi_event_source_url'])
+                    ? (string) $conversion['meta_capi_event_source_url']
+                    : null
+            );
+            if ($aliasOrigin !== null) {
+                $eventSourceUrl = $aliasOrigin;
+            }
+        }
 
-        if (!empty($conversion['offer_id']) && !empty($conversion['offer_url'])) {
+        if ($eventSourceUrl === null && !empty($conversion['offer_id']) && !empty($conversion['offer_url'])) {
             $eventSourceUrl = $this->extractUrlOrigin($conversion['offer_url']);
         }
 

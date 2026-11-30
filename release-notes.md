@@ -4,6 +4,34 @@
 
 ---
 
+# Simple Kuma Tracker Version 1.1.5.40
+
+## Changes in 1.1.5.40
+
+### Hermes nested Breakdown expand (faster)
+- Offer → Creative ID (and similar offer/landing → token) nests use a lean index-only `COUNT(*)` path with parent-aware FORCE INDEX and parent-scoped proportional metrics
+- Keeps L0 Offer / token-daily / token↔hour summary-first paths unchanged (no scoped Meta cost joins for unfiltered nests)
+
+### Combined multi / all-campaign Campaign Stats
+- **Combine…** on Campaign Stats: pick several campaigns or All for shared KPIs, daily/hourly chart, and summary-safe Breakdown (Campaign, Date, Week, Offer, Landing, Hour)
+- Single-campaign selection keeps the existing Hermes fast path; multi uses additive `campaign_id IN (…)`, batch cost aggregators, and lean cover for hourly
+- Funnel, token filters, and saved views stay single-campaign only
+
+### Meta CAPI event source alias (campaign-level)
+- Optional **Use alias domain for CAPI event source** with a dropdown of verified Kuma tracking domains (editor + create wizard)
+- When enabled, website CAPI uses the alias origin as `event_source_url` (PostbackDispatcher + PageView sender); migration `113`
+- Intended as a burnable alias when Meta restricts the offer domain (e.g. Health & Wellness)
+
+### Redirect Rules: reorder + in list / not in list
+- ↑↓ reorder on redirect rule rows (save order = evaluation order)
+- New operators **in list** / **not in list** (comma or newline separated values) in Redirector + LP rotator
+
+### Fix CPM history → Data Management
+- **Fix CPM history** moved to Settings → Data Management (Click Management), with a deep link from the campaign editor Cost model hint
+- Cost model CPC/CPM behavior from 1.1.5.39 unchanged
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.39
 
 ## Changes in 1.1.5.39
@@ -14,6 +42,7 @@
 - Edit-only **Fix CPM history**: date range + typed confirm divides stored click (and summary) costs by 1000 for mis-stored CPM campaigns — not auto-run on model toggle
 - After a successful Fix, campaign is marked (`cpm_history_fixed_at` / range); second run blocked unless **Allow run again** is checked (migration `112`)
 - **Operator note:** if an old CPM campaign stored the full rate as per-click cost, set Cost model to CPM for new traffic, then run **Fix CPM history** once for the bad date range (do not run twice without the override)
+- **1.1.5.40 note:** Fix CPM UI now lives under Data Management (see above)
 
 ---
 

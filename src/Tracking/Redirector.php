@@ -1300,14 +1300,14 @@ class Redirector
             $operator = $rule['operator'] ?? '';
             $this->debugLog("Token value after trim: '" . ($tokenValue !== '' ? $tokenValue : '(empty)') . "'");
 
-            // Missing URL params must still be evaluated for not_equals (e.g. hidden absent => redirect)
-            if ($tokenValue === '' && $operator !== 'not_equals') {
+            // Missing URL params must still be evaluated for not_equals / not_in_list
+            if ($tokenValue === '' && !RedirectRuleOperators::evaluateEmptyToken($operator)) {
                 $this->debugLog("Redirect rule: Token '{$tokenDisplayName}' has empty value. Rule skipped. TokenInfo: " . json_encode($tokenInfo ?? []));
                 continue;
             }
 
             // Get rule values
-            $ruleValue = $rule['value'] ?? '';
+            $ruleValue = (string) ($rule['value'] ?? '');
             $caseSensitive = !empty($rule['case_sensitive']);
 
             // Normalize for case-insensitive comparison
@@ -1316,25 +1316,7 @@ class Redirector
                 $ruleValue = mb_strtolower($ruleValue);
             }
 
-            // Evaluate condition
-            $matches = false;
-            switch ($operator) {
-                case 'equals':
-                    $matches = ($tokenValue === $ruleValue);
-                    break;
-                case 'not_equals':
-                    $matches = ($tokenValue !== $ruleValue);
-                    break;
-                case 'contains':
-                    $matches = (strpos($tokenValue, $ruleValue) !== false);
-                    break;
-                case 'starts_with':
-                    $matches = (strpos($tokenValue, $ruleValue) === 0);
-                    break;
-                case 'ends_with':
-                    $matches = (substr($tokenValue, -strlen($ruleValue)) === $ruleValue);
-                    break;
-            }
+            $matches = RedirectRuleOperators::matches($operator, $tokenValue, $ruleValue);
             
             // Debug logging for rule evaluation
             $this->debugLog(sprintf(

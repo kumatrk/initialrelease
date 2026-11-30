@@ -2,8 +2,8 @@
   "schema": "simplekuma-upgrade-manifest",
   "schema_version": 1,
   "release": {
-    "version": "1.1.5.38",
-    "release_date": "2026-11-12",
+    "version": "1.1.5.40",
+    "release_date": "2026-11-30",
     "channel": "stable"
   },
   "purpose": "Overlay this release onto an existing install without replacing config, storage, or database data.",
@@ -223,6 +223,18 @@
     {
       "file": "database/migrations/110_widen_update_check_cache_storage.sql",
       "description": "Widen settings.value and update_check_history.changelog to MEDIUMTEXT for update-check cache"
+    },
+    {
+      "file": "database/migrations/111_add_campaign_cost_model.sql",
+      "description": "Per-campaign cost_model (cpc|cpm) for URL/default cost token storage"
+    },
+    {
+      "file": "database/migrations/112_add_campaign_cpm_history_fixed.sql",
+      "description": "Track CPM history fix runs (cpm_history_fixed_at / range) to prevent double-divide"
+    },
+    {
+      "file": "database/migrations/113_add_campaign_meta_capi_event_source_alias.sql",
+      "description": "Optional Meta CAPI event_source_url alias domain on campaigns"
     }
   ],
   "agent_workflow": [
@@ -255,7 +267,7 @@
       "commands": [
         "php scripts/verify-production-security.php",
         "php scripts/verify-campaign-stats-v2.php --campaign-id=ID --from=YYYY-MM-DD --to=YYYY-MM-DD (dev/staging — scripts not in production zip)",
-        "confirm version.php shows 1.1.5.38",
+        "confirm version.php shows 1.1.5.40",
         "confirm /km/{campaign_key} still redirects",
         "confirm admin campaign-list loads"
       ]
@@ -263,8 +275,8 @@
   ],
   "success_criteria": [
     "config/config.php SHA-256 unchanged after --apply",
-    "version.php reports 1.1.5.38 (bump when this release ships)",
-    "migrations through 110 applied or already present",
+    "version.php reports 1.1.5.40",
+    "migrations through 113 applied or already present",
     "campaigns visible in admin",
     "legacy /km/ tracking links still work",
     "Facebook Marketing Fetch Ad Accounts works with ads_read + ads_management (no business_management required)"
@@ -274,22 +286,23 @@
     "release-notes.md",
     "UPGRADE.md",
     "upgrade-manifest.json",
-    "src/Update/UpdateChecker.php",
-    "database/migrations/110_widen_update_check_cache_storage.sql",
-    "scripts/build-github-release-notes.php",
-    "create-release.ps1",
-    "views/settings.php",
-    "src/Http/ProxyHandler.php",
-    "src/Entity/FacebookMarketingIntegration.php",
-    "src/Facebook/FacebookInsightsClient.php",
-    "src/Database/DbTimezone.php",
-    "src/Tracking/DailySummaryUpdater.php",
-    "src/Stats/CampaignStatsExpressions.php",
+    "database/migrations/111_add_campaign_cost_model.sql",
+    "database/migrations/112_add_campaign_cpm_history_fixed.sql",
+    "database/migrations/113_add_campaign_meta_capi_event_source_alias.sql",
+    "src/Tracking/MetaCapiEventSourceUrl.php",
+    "src/Tracking/RedirectRuleOperators.php",
+    "src/Tracking/CampaignCpmCostFixer.php",
+    "src/Stats/CampaignStatsMultiScope.php",
+    "src/Stats/CampaignStatsMultiService.php",
     "src/Stats/CampaignStatsV2Service.php",
-    "src/Stats/CampaignStatsBreakdownService.php",
-    "public/api/honeycomb-addon.php",
-    "public/api/honeycomb-asset.php",
-    "src/Honeycomb/AddonHttpHandler.php",
-    "views/partials/honeycomb-frontend-assets.php"
+    "public/api-campaign-stats.php",
+    "public/assets/js/campaign-stats.js",
+    "views/campaign-stats.php",
+    "views/settings.php",
+    "views/settings-partials/data-management-tab.php",
+    "views/partials/campaign-form-main-settings.php",
+    "views/campaign-create/step-traffic.php",
+    "scripts/create-deployment-package.php",
+    "create-release.ps1"
   ]
 }

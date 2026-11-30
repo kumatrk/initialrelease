@@ -130,8 +130,26 @@
     const prefsColumns = savedServerColumns()
         || (Array.isArray(prefs.columns) && prefs.columns.length ? prefs.columns : defaultColumns.slice());
 
+    function parseInitialCampaignIds() {
+        const raw = (app.dataset.campaignIds || '').trim();
+        if (raw.toLowerCase() === 'all') {
+            return { ids: [], all: true };
+        }
+        const ids = raw
+            ? raw.split(',').map((p) => parseInt(p, 10)).filter((n) => n > 0)
+            : [];
+        if (!ids.length) {
+            const one = parseInt(app.dataset.campaignId, 10) || 0;
+            if (one > 0) ids.push(one);
+        }
+        return { ids, all: false };
+    }
+    const initialCampaignScope = parseInitialCampaignIds();
+
     let state = {
         campaignId: parseInt(app.dataset.campaignId, 10) || 0,
+        campaignIds: initialCampaignScope.ids.slice(),
+        campaignAll: !!initialCampaignScope.all,
         dateFrom: app.dataset.dateFrom,
         dateTo: app.dataset.dateTo,
         tab: prefs.tab || 'overview',
@@ -341,12 +359,23 @@
     });
 
 
+    function isMultiCampaign() {
+        return !!state.campaignAll || (Array.isArray(state.campaignIds) && state.campaignIds.length > 1);
+    }
+
     function baseParams() {
         const p = {
-            campaign_id: state.campaignId,
             date_from: state.dateFrom,
             date_to: state.dateTo,
         };
+        if (state.campaignAll) {
+            p.campaign_ids = 'all';
+        } else if (isMultiCampaign()) {
+            p.campaign_ids = state.campaignIds.join(',');
+            p.campaign_id = state.campaignIds[0] || state.campaignId;
+        } else {
+            p.campaign_id = state.campaignId;
+        }
         if (state.trafficSourceId) {
             p.traffic_source_id = state.trafficSourceId;
         }
@@ -356,7 +385,7 @@
         if (state.landingPageId) {
             p.landing_page_id = state.landingPageId;
         }
-        if (state.tokenParam && state.tokenValue) {
+        if (!isMultiCampaign() && state.tokenParam && state.tokenValue) {
             p.token_param = state.tokenParam;
             p.token_value = state.tokenValue;
         }
@@ -524,7 +553,16 @@
     function syncUrl() {
         const p = new URLSearchParams(window.location.search);
         p.set('page', 'campaign-stats');
-        p.set('campaign_id', state.campaignId);
+        if (state.campaignAll) {
+            p.set('campaign_ids', 'all');
+            p.delete('campaign_id');
+        } else if (isMultiCampaign()) {
+            p.set('campaign_ids', state.campaignIds.join(','));
+            p.set('campaign_id', String(state.campaignIds[0] || state.campaignId));
+        } else {
+            p.set('campaign_id', String(state.campaignId));
+            p.delete('campaign_ids');
+        }
         p.set('date_from', state.dateFrom);
         p.set('date_to', state.dateTo);
         window.history.replaceState({}, '', '?' + p.toString());
@@ -816,11 +854,140 @@
         updateAdvancedToggleBadge();
     }
 
+    function readCampaignScopeFromDom() {
+        if (isMultiCampaign()) {
+            // Multi scope is owned by combine panel / state — don't overwrite from single select.
+            const sel = document.getElementById('stats-v2-campaign');
+            if (sel && state.campaignId > 0) {
+                sel.value = String(state.campaignId);
+            }
+            return;
+        }
+        const sel = document.getElementById('stats-v2-campaign');
+        const id = sel ? (parseInt(sel.value, 10) || 0) : 0;
+        state.campaignAll = false;
+        state.campaignId = id;
+        state.campaignIds = id > 0 ? [id] : [];
+    }
+
+    function syncCombineCheckboxesFromState() {
+        const allCb = document.getElementById('stats-v2-campaign-all');
+        if (allCb) {
+            allCb.checked = !!state.campaignAll;
+        }
+        const selected = new Set((state.campaignIds || []).map(String));
+        document.querySelectorAll('.stats-v2-combine-cb').forEach((cb) => {
+            cb.disabled = !!state.campaignAll;
+            cb.checked = !!state.campaignAll || selected.has(cb.value);
+        });
+    }
+
+    function openCombinePanel() {
+        const panel = document.getElementById('stats-v2-combine-panel');
+        if (!panel) return;
+        syncCombineCheckboxesFromState();
+        const search = document.getElementById('stats-v2-combine-search');
+        if (search) search.value = '';
+        filterCombineList('');
+        panel.classList.remove('hidden');
+        panel.hidden = false;
+        if (search) search.focus();
+    }
+
+    function closeCombinePanel() {
+        const panel = document.getElementById('stats-v2-combine-panel');
+        if (!panel) return;
+        panel.classList.add('hidden');
+        panel.hidden = true;
+    }
+
+    function filterCombineList(query) {
+        const q = (query || '').trim().toLowerCase();
+        document.querySelectorAll('.stats-v2-combine-item').forEach((item) => {
+            const name = item.getAttribute('data-campaign-name') || '';
+            const id = item.getAttribute('data-campaign-id') || '';
+            const match = !q || name.includes(q) || id.includes(q) || (`#${id}`).includes(q);
+            item.classList.toggle('hidden', !match);
+        });
+    }
+
+    function applyCombineSelectionFromPanel() {
+        const allCb = document.getElementById('stats-v2-campaign-all');
+        if (allCb && allCb.checked) {
+            state.campaignAll = true;
+            state.campaignIds = [];
+            const sel = document.getElementById('stats-v2-campaign');
+            state.campaignId = sel ? (parseInt(sel.value, 10) || state.campaignId || 0) : state.campaignId;
+            return;
+        }
+        const selected = Array.from(document.querySelectorAll('.stats-v2-combine-cb:checked'))
+            .map((cb) => parseInt(cb.value, 10))
+            .filter((n) => n > 0);
+        if (!selected.length) {
+            const sel = document.getElementById('stats-v2-campaign');
+            const one = sel ? (parseInt(sel.value, 10) || 0) : 0;
+            state.campaignAll = false;
+            state.campaignId = one;
+            state.campaignIds = one > 0 ? [one] : [];
+            return;
+        }
+        state.campaignAll = false;
+        state.campaignIds = selected;
+        state.campaignId = selected[0];
+        const sel = document.getElementById('stats-v2-campaign');
+        if (sel) {
+            sel.value = String(state.campaignId);
+        }
+    }
+
+    function updateMultiCampaignLabel() {
+        const label = document.getElementById('stats-v2-campaign-multi-label');
+        if (!label) return;
+        if (state.campaignAll) {
+            label.textContent = 'All campaigns';
+            return;
+        }
+        const n = (state.campaignIds || []).length;
+        label.textContent = n === 1 ? '1 campaign combined' : `${n} campaigns combined`;
+    }
+
+    function applyMultiCampaignUi() {
+        const multi = isMultiCampaign();
+        document.body.classList.toggle('stats-v2-multi-campaign', multi);
+        const singleWrap = document.getElementById('stats-v2-campaign-single-wrap');
+        const multiWrap = document.getElementById('stats-v2-campaign-multi-wrap');
+        if (singleWrap) singleWrap.classList.toggle('hidden', multi);
+        if (multiWrap) multiWrap.classList.toggle('hidden', !multi);
+        updateMultiCampaignLabel();
+
+        const savedWrap = document.getElementById('stats-v2-saved-views-wrap');
+        if (multi) {
+            const tokenWrap = document.getElementById('stats-v2-token-wrap');
+            const tokenValueWrap = document.getElementById('stats-v2-token-value-wrap');
+            if (tokenWrap) tokenWrap.classList.add('hidden');
+            if (tokenValueWrap) tokenValueWrap.classList.add('hidden');
+            state.tokenParam = '';
+            state.tokenValue = '';
+            if (savedWrap) savedWrap.classList.add('hidden');
+            if (state.tab === 'funnel') {
+                setTab('overview');
+            }
+            const allowed = new Set(['campaign', 'date', 'week', 'day_of_week', 'hour', 'offer', 'landing']);
+            if (!state.dimensions.length || state.dimensions.some((d) => !allowed.has(d)) || state.dimensions.length > 1) {
+                state.dimensions = ['campaign'];
+            }
+        } else if (savedWrap) {
+            savedWrap.classList.remove('hidden');
+        }
+        syncFunnelTabVisibility();
+    }
+
     function readFiltersFromDom() {
-        state.campaignId = parseInt(document.getElementById('stats-v2-campaign').value, 10);
+        readCampaignScopeFromDom();
         state.dateFrom = document.getElementById('stats-v2-date-from').value;
         state.dateTo = document.getElementById('stats-v2-date-to').value;
         readAdvancedFiltersFromDom();
+        applyMultiCampaignUi();
         syncUrl();
     }
 
@@ -2268,6 +2435,7 @@
     let funnelNodePrefix = '';
 
     function selectedCampaignFlowType() {
+        if (isMultiCampaign()) return '';
         const sel = document.getElementById('stats-v2-campaign');
         if (!sel || !sel.selectedOptions || !sel.selectedOptions[0]) return '';
         return sel.selectedOptions[0].getAttribute('data-flow-type') || '';
@@ -2414,9 +2582,12 @@
             if (gen !== refreshGeneration) {
                 return;
             }
-            await loadSavedViews();
-            renderSavedViewSelect();
+            if (!isMultiCampaign()) {
+                await loadSavedViews();
+                renderSavedViewSelect();
+            }
             await loadDimensions();
+            applyMultiCampaignUi();
             if (gen !== refreshGeneration) {
                 return;
             }
@@ -2817,16 +2988,69 @@
         }
     });
 
+    document.getElementById('stats-v2-combine-open')?.addEventListener('click', () => {
+        openCombinePanel();
+    });
+    document.getElementById('stats-v2-combine-edit')?.addEventListener('click', () => {
+        openCombinePanel();
+    });
+    document.getElementById('stats-v2-combine-clear')?.addEventListener('click', () => {
+        state.campaignAll = false;
+        const sel = document.getElementById('stats-v2-campaign');
+        const one = sel ? (parseInt(sel.value, 10) || state.campaignId || 0) : state.campaignId;
+        state.campaignId = one;
+        state.campaignIds = one > 0 ? [one] : [];
+        closeCombinePanel();
+        applyMultiCampaignUi();
+        syncUrl();
+        refreshAll();
+    });
+    document.getElementById('stats-v2-combine-close')?.addEventListener('click', () => closeCombinePanel());
+    document.getElementById('stats-v2-combine-cancel')?.addEventListener('click', () => {
+        syncCombineCheckboxesFromState();
+        closeCombinePanel();
+    });
+    document.getElementById('stats-v2-combine-done')?.addEventListener('click', () => {
+        applyCombineSelectionFromPanel();
+        closeCombinePanel();
+        applyMultiCampaignUi();
+        syncUrl();
+        refreshAll();
+    });
+    document.getElementById('stats-v2-campaign-all')?.addEventListener('change', (e) => {
+        const on = !!e.target.checked;
+        document.querySelectorAll('.stats-v2-combine-cb').forEach((cb) => {
+            cb.disabled = on;
+            if (on) cb.checked = true;
+        });
+    });
+    document.getElementById('stats-v2-combine-search')?.addEventListener('input', (e) => {
+        filterCombineList(e.target.value || '');
+    });
+    document.addEventListener('click', (e) => {
+        const panel = document.getElementById('stats-v2-combine-panel');
+        const scope = document.getElementById('stats-v2-campaign-scope');
+        if (!panel || panel.hidden || !scope) return;
+        if (!scope.contains(e.target)) {
+            closeCombinePanel();
+        }
+    });
+
     syncFunnelTabVisibility();
+    applyMultiCampaignUi();
     setTab(state.tab);
     bindSortHeaders();
 
-    loadCampaignMeta().then(() => loadDimensions()).then(() => loadSavedViews()).then(() => {
-        renderSavedViewSelect();
-        if (!state.campaignId) return;
+    const hasCampaignScope = () => state.campaignAll || state.campaignId > 0 || (state.campaignIds && state.campaignIds.length > 0);
+
+    loadCampaignMeta().then(() => loadDimensions()).then(() => {
+        if (isMultiCampaign()) return null;
+        return loadSavedViews().then(() => renderSavedViewSelect());
+    }).then(() => {
+        if (!hasCampaignScope()) return;
         return loadSummary();
     }).then(() => {
-        if (!state.campaignId || state.chartCollapsed) return;
+        if (!hasCampaignScope() || state.chartCollapsed) return;
         return loadChart('stats-v2-overview-chart', 'chartOverview');
     }).then(() => {
         applyColumnVisibility();

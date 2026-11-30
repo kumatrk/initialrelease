@@ -13,9 +13,33 @@ $userCurrency = $GLOBALS['userCurrency'] ?? 'USD';
 $today = Formatter::getTodayInTimezone($userTimezone);
 
 $selectedCampaignId = isset($_GET['campaign_id']) ? (int)$_GET['campaign_id'] : null;
-if ($selectedCampaignId === null && count($allCampaigns) > 0) {
-    $selectedCampaignId = (int)$allCampaigns[0]['id'];
+$selectedCampaignIds = [];
+$campaignIdsRaw = trim((string) ($_GET['campaign_ids'] ?? ''));
+$selectAllCampaigns = strcasecmp($campaignIdsRaw, 'all') === 0;
+if ($selectAllCampaigns) {
+    foreach ($allCampaigns as $camp) {
+        $cid = (int) ($camp['id'] ?? 0);
+        if ($cid > 0) {
+            $selectedCampaignIds[] = $cid;
+        }
+    }
+} elseif ($campaignIdsRaw !== '') {
+    foreach (explode(',', $campaignIdsRaw) as $part) {
+        $cid = (int) trim($part);
+        if ($cid > 0) {
+            $selectedCampaignIds[] = $cid;
+        }
+    }
+    $selectedCampaignIds = array_values(array_unique($selectedCampaignIds));
 }
+if ($selectedCampaignIds === [] && $selectedCampaignId !== null && $selectedCampaignId > 0) {
+    $selectedCampaignIds = [$selectedCampaignId];
+}
+if ($selectedCampaignIds === [] && count($allCampaigns) > 0) {
+    $selectedCampaignIds = [(int) $allCampaigns[0]['id']];
+}
+$selectedCampaignId = $selectedCampaignIds[0] ?? null;
+$isMultiCampaign = $selectAllCampaigns || count($selectedCampaignIds) > 1;
 
 $hasCampaign = $selectedCampaignId !== null && $selectedCampaignId > 0;
 
@@ -35,6 +59,8 @@ $statsJsVer = file_exists($statsJsPath) ? (string)filemtime($statsJsPath) : '1';
      data-api-base="<?= htmlspecialchars($apiBase) ?>"
      data-saved-views-api="<?= htmlspecialchars($savedViewsApi) ?>"
      data-campaign-id="<?= (int)($selectedCampaignId ?? 0) ?>"
+     data-campaign-ids="<?= htmlspecialchars($selectAllCampaigns ? 'all' : implode(',', $selectedCampaignIds)) ?>"
+     data-multi-campaign="<?= $isMultiCampaign ? '1' : '0' ?>"
      data-date-from="<?= htmlspecialchars($dateFrom) ?>"
      data-date-to="<?= htmlspecialchars($dateTo) ?>"
      data-today="<?= htmlspecialchars($today) ?>"
@@ -56,15 +82,72 @@ $statsJsVer = file_exists($statsJsPath) ? (string)filemtime($statsJsPath) : '1';
         <div class="stats-v2-filter-row">
             <div class="stats-v2-field stats-v2-field-campaign">
                 <label for="stats-v2-campaign">Campaign</label>
-                <select id="stats-v2-campaign">
-                    <?php foreach ($allCampaigns as $camp): ?>
-                        <option value="<?= (int)$camp['id'] ?>"
-                                data-flow-type="<?= htmlspecialchars((string)($camp['flow_type'] ?? ''), ENT_QUOTES) ?>"
-                                <?= $selectedCampaignId === (int)$camp['id'] ? 'selected' : '' ?>>
-                            #<?= (int)$camp['id'] ?> - <?= htmlspecialchars($camp['name']) ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
+                <?php
+                $selectedSet = array_fill_keys($selectedCampaignIds, true);
+                $primaryCampaignId = (int) ($selectedCampaignId ?? 0);
+                ?>
+                <div class="stats-v2-campaign-scope" id="stats-v2-campaign-scope">
+                    <div class="stats-v2-campaign-single<?= $isMultiCampaign ? ' hidden' : '' ?>" id="stats-v2-campaign-single-wrap">
+                        <div class="stats-v2-campaign-single-row">
+                            <select id="stats-v2-campaign" aria-label="Campaign">
+                                <?php foreach ($allCampaigns as $camp):
+                                    $cid = (int) $camp['id'];
+                                    ?>
+                                    <option value="<?= $cid ?>"
+                                            data-flow-type="<?= htmlspecialchars((string)($camp['flow_type'] ?? ''), ENT_QUOTES) ?>"
+                                            <?= $primaryCampaignId === $cid ? 'selected' : '' ?>>
+                                        #<?= $cid ?> - <?= htmlspecialchars($camp['name']) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                            <button type="button" class="btn btn-sm btn-outline" id="stats-v2-combine-open" title="Combine multiple campaigns">
+                                Combine…
+                            </button>
+                        </div>
+                    </div>
+                    <div class="stats-v2-campaign-multi<?= $isMultiCampaign ? '' : ' hidden' ?>" id="stats-v2-campaign-multi-wrap">
+                        <div class="stats-v2-campaign-multi-bar">
+                            <span class="stats-v2-campaign-multi-badge" id="stats-v2-campaign-multi-label">
+                                <?php if ($selectAllCampaigns): ?>
+                                    All campaigns
+                                <?php else: ?>
+                                    <?= count($selectedCampaignIds) ?> campaigns combined
+                                <?php endif; ?>
+                            </span>
+                            <button type="button" class="btn btn-sm btn-outline" id="stats-v2-combine-edit">Edit</button>
+                            <button type="button" class="btn btn-sm btn-secondary" id="stats-v2-combine-clear">Single campaign</button>
+                        </div>
+                    </div>
+                    <div class="stats-v2-combine-panel hidden" id="stats-v2-combine-panel" hidden>
+                        <div class="stats-v2-combine-panel-head">
+                            <strong>Combine campaigns</strong>
+                            <button type="button" class="stats-v2-combine-close" id="stats-v2-combine-close" aria-label="Close">×</button>
+                        </div>
+                        <input type="search" id="stats-v2-combine-search" class="stats-v2-combine-search" placeholder="Search campaigns…" autocomplete="off">
+                        <label class="stats-v2-combine-all">
+                            <input type="checkbox" id="stats-v2-campaign-all"<?= $selectAllCampaigns ? ' checked' : '' ?>>
+                            All campaigns
+                        </label>
+                        <div class="stats-v2-combine-list" id="stats-v2-combine-list" role="group" aria-label="Campaigns to combine">
+                            <?php foreach ($allCampaigns as $camp):
+                                $cid = (int) $camp['id'];
+                                $checked = !$selectAllCampaigns && isset($selectedSet[$cid]);
+                                ?>
+                                <label class="stats-v2-combine-item" data-campaign-name="<?= htmlspecialchars(strtolower((string) $camp['name']), ENT_QUOTES) ?>" data-campaign-id="<?= $cid ?>">
+                                    <input type="checkbox" class="stats-v2-combine-cb" value="<?= $cid ?>"
+                                           data-flow-type="<?= htmlspecialchars((string)($camp['flow_type'] ?? ''), ENT_QUOTES) ?>"
+                                           <?= $checked ? 'checked' : '' ?>
+                                           <?= $selectAllCampaigns ? 'disabled' : '' ?>>
+                                    <span>#<?= $cid ?> - <?= htmlspecialchars($camp['name']) ?></span>
+                                </label>
+                            <?php endforeach; ?>
+                        </div>
+                        <div class="stats-v2-combine-actions">
+                            <button type="button" class="btn btn-sm btn-secondary" id="stats-v2-combine-cancel">Cancel</button>
+                            <button type="button" class="btn btn-sm btn-primary" id="stats-v2-combine-done">Done</button>
+                        </div>
+                    </div>
+                </div>
             </div>
             <div class="stats-v2-field">
                 <label for="stats-v2-date-from">From</label>
@@ -180,7 +263,7 @@ $statsJsVer = file_exists($statsJsPath) ? (string)filemtime($statsJsPath) : '1';
                 </select>
             </div>
             <div class="stats-v2-breakdown-actions">
-                <div class="stats-v2-saved-views">
+                <div class="stats-v2-saved-views" id="stats-v2-saved-views-wrap">
                     <select id="stats-v2-saved-view" class="stats-v2-saved-view-select" title="Saved views">
                         <option value="">Saved views…</option>
                     </select>

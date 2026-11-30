@@ -49,97 +49,16 @@ use SimpleKuma\Release\TrafficSourceReleaseHelper;
                         <?php if ($action === 'edit' && !empty($editCampaign['id'])): ?>
                         <?php
                             $cpmFixCampaignId = (int) $editCampaign['id'];
-                            $cpmFixDateTo = gmdate('Y-m-d');
-                            $cpmFixDateFrom = $cpmFixDateTo;
-                            $cpmFixFirstStmt = $db->prepare(
-                                'SELECT DATE(MIN(ts)) AS first_day FROM clicks WHERE campaign_id = ?'
-                            );
-                            if ($cpmFixFirstStmt) {
-                                $cpmFixFirstStmt->bind_param('i', $cpmFixCampaignId);
-                                $cpmFixFirstStmt->execute();
-                                $cpmFixFirstRow = $cpmFixFirstStmt->get_result()->fetch_assoc();
-                                $cpmFixFirstStmt->close();
-                                $firstDay = (string) ($cpmFixFirstRow['first_day'] ?? '');
-                                if ($firstDay !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $firstDay)) {
-                                    $cpmFixDateFrom = $firstDay;
-                                }
-                            }
                             $cpmFixMarker = (new \SimpleKuma\Tracking\CampaignCpmCostFixer($db))->getFixMarker($cpmFixCampaignId);
                             $cpmAlreadyFixed = is_array($cpmFixMarker) && !empty($cpmFixMarker['fixed_at']);
-                            $cpmFixedAtLabel = $cpmAlreadyFixed
-                                ? (string) $cpmFixMarker['fixed_at']
-                                : '';
-                            $cpmFixedRangeLabel = '';
-                            if ($cpmAlreadyFixed && !empty($cpmFixMarker['fixed_from']) && !empty($cpmFixMarker['fixed_to'])) {
-                                $cpmFixedRangeLabel = (string) $cpmFixMarker['fixed_from'] . ' → ' . (string) $cpmFixMarker['fixed_to'];
-                            }
-                            // Rendered outside #campaign-form via $campaignFixCpmHistoryFormHtml (no nested forms).
-                            ob_start();
+                            $dmFixCpmUrl = '?page=settings&tab=data&dm_panel=fix-cpm&dm_campaign=' . $cpmFixCampaignId;
                         ?>
-                        <div class="campaign-form-panel" id="campaign-fix-cpm-history" style="margin:16px 0;">
-                            <label class="campaign-form-label">Fix CPM history</label>
-                            <div class="campaign-form-hint" style="margin-bottom:8px;">
-                                Divides stored click costs by 1000 for this campaign in the date range, then updates daily/token summary costs.
-                                Use when older clicks were ingested as CPC but the traffic was CPM. Switching Cost model alone only affects new clicks.
-                                After a successful run this campaign is marked fixed so a second ÷1000 cannot happen by accident.
-                            </div>
-                            <?php if ($cpmAlreadyFixed): ?>
-                            <div class="campaign-form-notice" style="margin-bottom:10px;">
-                                Already fixed on <?= htmlspecialchars($cpmFixedAtLabel) ?> UTC
-                                <?php if ($cpmFixedRangeLabel !== ''): ?>
-                                    (range <?= htmlspecialchars($cpmFixedRangeLabel) ?>)
-                                <?php endif; ?>.
-                                A second run will divide costs by 1000 again — only override if you intentionally need that.
-                            </div>
-                            <?php endif; ?>
-                            <form method="post" action="?page=campaigns&amp;action=edit&amp;id=<?= $cpmFixCampaignId ?>"
-                                  id="campaign-fix-cpm-form"
-                                  onsubmit="return confirm('Divide stored costs by 1000 for this campaign and date range? This cannot be undone automatically.');">
-                                <?= \SimpleKuma\Auth\Csrf::field() ?>
-                                <input type="hidden" name="action" value="fix_cpm_history">
-                                <input type="hidden" name="campaign_id" value="<?= $cpmFixCampaignId ?>">
-                                <div class="campaign-form-grid campaign-form-grid--auto" style="gap:10px; align-items:end;">
-                                    <div>
-                                        <label class="campaign-form-label campaign-form-label--sm" for="cpm_fix_date_from">From (UTC)</label>
-                                        <input type="date" name="date_from" id="cpm_fix_date_from" required
-                                               value="<?= htmlspecialchars($cpmFixDateFrom) ?>"
-                                               class="campaign-form-input campaign-form-input--sm"
-                                               <?= $cpmAlreadyFixed ? 'disabled' : '' ?>>
-                                    </div>
-                                    <div>
-                                        <label class="campaign-form-label campaign-form-label--sm" for="cpm_fix_date_to">To (UTC)</label>
-                                        <input type="date" name="date_to" id="cpm_fix_date_to" required
-                                               value="<?= htmlspecialchars($cpmFixDateTo) ?>"
-                                               class="campaign-form-input campaign-form-input--sm"
-                                               <?= $cpmAlreadyFixed ? 'disabled' : '' ?>>
-                                    </div>
-                                    <div style="padding-bottom:4px;">
-                                        <label class="campaign-form-label campaign-form-label--sm" style="display:flex; gap:6px; align-items:flex-start; font-weight:normal;">
-                                            <input type="checkbox" name="confirm_cpm_fix" value="1" required
-                                                   <?= $cpmAlreadyFixed ? 'disabled' : '' ?>>
-                                            <span>I understand costs in this range will be divided by 1000</span>
-                                        </label>
-                                        <?php if ($cpmAlreadyFixed): ?>
-                                        <label class="campaign-form-label campaign-form-label--sm" style="display:flex; gap:6px; align-items:flex-start; font-weight:normal; margin-top:8px;">
-                                            <input type="checkbox" name="allow_cpm_fix_rerun" id="allow_cpm_fix_rerun" value="1"
-                                                   onchange="(function(cb){ var f=document.getElementById('campaign-fix-cpm-form'); if(!f) return; ['date_from','date_to','confirm_cpm_fix'].forEach(function(n){ var el=f.querySelector('[name=\"'+n+'\"]'); if(el) el.disabled=!cb.checked; }); var btn=document.getElementById('cpm_fix_submit'); if(btn) btn.disabled=!cb.checked; })(this)">
-                                            <span>Allow run again (I understand this will ÷1000 a second time)</span>
-                                        </label>
-                                        <?php endif; ?>
-                                    </div>
-                                    <div>
-                                        <button type="submit" class="btn btn-secondary btn-sm" id="cpm_fix_submit"
-                                                <?= $cpmAlreadyFixed ? 'disabled' : '' ?>>Fix CPM history</button>
-                                    </div>
-                                </div>
-                            </form>
-                        </div>
-                        <?php
-                            $campaignFixCpmHistoryFormHtml = ob_get_clean();
-                        ?>
-                        <div class="campaign-form-hint" style="margin-top:8px;">
-                            After save, use <a href="#campaign-fix-cpm-history">Fix CPM history</a> below the form if older clicks need ÷1000.
-                            <?php if ($cpmAlreadyFixed): ?>Already marked fixed.<?php endif; ?>
+                        <div class="campaign-form-hint" style="margin-top:8px;" id="campaign_cpm_fix_hint">
+                            Switching Cost model only affects <strong>new</strong> clicks.
+                            If older clicks were stored at the full CPM rate, run
+                            <a href="<?= htmlspecialchars($dmFixCpmUrl) ?>">Fix CPM history in Data Management</a>
+                            (select this campaign, date range, confirm).
+                            <?php if ($cpmAlreadyFixed): ?> Already marked fixed for a prior range.<?php endif; ?>
                         </div>
                         <?php endif; ?>
 
@@ -391,6 +310,61 @@ use SimpleKuma\Release\TrafficSourceReleaseHelper;
                                     <div class="campaign-form-hint">
                                         Optional. Sends conversions to Meta.
                                         <a href="?page=settings&tab=integrations" target="_blank" class="campaign-form-link">Manage integrations</a>
+                                    </div>
+                                    <?php
+                                    $capiAliasOn = !empty($editCampaign['meta_capi_use_event_source_alias']);
+                                    $capiAliasUrl = (string) ($editCampaign['meta_capi_event_source_url'] ?? '');
+                                    $capiAliasNorm = \SimpleKuma\Tracking\MetaCapiEventSourceUrl::normalizeOrigin($capiAliasUrl);
+                                    $capiAliasMatched = false;
+                                    $capiAliasDomains = !empty($verifiedTrackingDomains) && is_array($verifiedTrackingDomains)
+                                        ? $verifiedTrackingDomains
+                                        : [];
+                                    ?>
+                                    <label class="campaign-form-check" style="margin-top: 12px; display: flex; gap: 8px; align-items: flex-start;">
+                                        <input type="checkbox"
+                                               name="meta_capi_use_event_source_alias"
+                                               id="meta_capi_use_event_source_alias"
+                                               value="1"
+                                               <?= $capiAliasOn ? 'checked' : '' ?>
+                                               onchange="var w=document.getElementById('meta_capi_event_source_alias_wrap'); if(w){w.style.display=this.checked?'block':'none';}">
+                                        <span>Use alias domain for CAPI event source</span>
+                                    </label>
+                                    <div id="meta_capi_event_source_alias_wrap" style="margin-top: 8px; display: <?= $capiAliasOn ? 'block' : 'none' ?>;">
+                                        <label class="campaign-form-label" for="meta_capi_event_source_url">Alias tracking domain</label>
+                                        <select name="meta_capi_event_source_url"
+                                                id="meta_capi_event_source_url"
+                                                class="campaign-form-input">
+                                            <option value="">Select a tracking domain…</option>
+                                            <?php foreach ($capiAliasDomains as $capiDomain): ?>
+                                                <?php
+                                                $capiDomainHost = (string) ($capiDomain['domain'] ?? '');
+                                                $capiDomainNorm = \SimpleKuma\Tracking\MetaCapiEventSourceUrl::normalizeOrigin($capiDomainHost);
+                                                $capiDomainSelected = ($capiAliasNorm !== null && $capiDomainNorm !== null
+                                                    && strcasecmp($capiAliasNorm, $capiDomainNorm) === 0);
+                                                if ($capiDomainSelected) {
+                                                    $capiAliasMatched = true;
+                                                }
+                                                $capiDomainStatusLabel = (($capiDomain['status'] ?? '') === 'verified_manual') ? ' (Manual)' : '';
+                                                ?>
+                                                <option value="<?= htmlspecialchars($capiDomainHost) ?>"
+                                                    <?= $capiDomainSelected ? 'selected' : '' ?>>
+                                                    <?= htmlspecialchars($capiDomainHost) ?><?= $capiDomainStatusLabel ?>
+                                                </option>
+                                            <?php endforeach; ?>
+                                            <?php if ($capiAliasNorm !== null && !$capiAliasMatched): ?>
+                                                <option value="<?= htmlspecialchars(rtrim($capiAliasNorm, '/')) ?>" selected>
+                                                    Saved: <?= htmlspecialchars(parse_url($capiAliasNorm, PHP_URL_HOST) ?: $capiAliasNorm) ?> (not in verified list)
+                                                </option>
+                                            <?php endif; ?>
+                                        </select>
+                                        <div class="campaign-form-hint">
+                                            When Meta restricts the offer domain (e.g. Health &amp; Wellness), CAPI uses this
+                                            <strong>burnable</strong> Kuma tracking domain as <code>event_source_url</code>.
+                                            Prefer a dedicated alias — not your main tracker host and not a subdomain of the restricted offer.
+                                            Add domains under
+                                            <a href="?page=settings&amp;tab=domains" target="_blank" class="campaign-form-link">Settings → Domains</a>,
+                                            then allowlist the alias in Events Manager. If Meta flags it later, swap to another domain here.
+                                        </div>
                                     </div>
                                 </div>
 

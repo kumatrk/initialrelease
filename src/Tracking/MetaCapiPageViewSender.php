@@ -32,8 +32,13 @@ final class MetaCapiPageViewSender
                 return;
             }
 
+            $hasAlias = SchemaProbe::columnExists($this->db, 'campaigns', 'meta_capi_use_event_source_alias');
+            $aliasSelect = $hasAlias
+                ? 'c.meta_capi_use_event_source_alias, c.meta_capi_event_source_url,'
+                : '0 as meta_capi_use_event_source_alias, NULL as meta_capi_event_source_url,';
             $stmt = $this->db->prepare(
                 "SELECT c.facebook_capi_integration_id,
+                        {$aliasSelect}
                         fci.pixel_id, fci.access_token, fci.test_code, fci.send_pageview_on_click
                  FROM campaigns c
                  INNER JOIN facebook_capi_integrations fci ON fci.id = c.facebook_capi_integration_id
@@ -62,7 +67,15 @@ final class MetaCapiPageViewSender
             $this->markSent($clickId);
 
             $eventTime = time();
-            $eventSourceUrl = $clickContext['event_source_url'] ?? null;
+            $eventSourceUrl = null;
+            if (!empty($row['meta_capi_use_event_source_alias'])) {
+                $eventSourceUrl = MetaCapiEventSourceUrl::normalizeOrigin(
+                    isset($row['meta_capi_event_source_url']) ? (string) $row['meta_capi_event_source_url'] : null
+                );
+            }
+            if ($eventSourceUrl === null) {
+                $eventSourceUrl = $clickContext['event_source_url'] ?? null;
+            }
             if (empty($eventSourceUrl) && defined('BASE_URL')) {
                 $eventSourceUrl = rtrim((string)BASE_URL, '/') . '/';
             }

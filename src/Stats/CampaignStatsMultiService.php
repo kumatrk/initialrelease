@@ -1,0 +1,1242 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SimpleKuma\Stats;
+
+use mysqli;
+use SimpleKuma\Entity\Campaign;
+use SimpleKuma\Facebook\FacebookCostAggregator;
+use SimpleKuma\Honeycomb\HoneycombCostAggregator;
+use SimpleKuma\Utils\Formatter;
+
+/**
+ * Combined multi/all-campaign Hermes stats (additive path).
+ * Single-campaign callers must keep using CampaignStatsV2Service directly.
+ */
+final class CampaignStatsMultiService
+{
+    /** @var list<string> */
+    public const ALLOWED_BREAKDOWN_DIMS = ['campaign', 'date', 'week', 'day_of_week', 'offer', 'landing'];
+
+    private mysqli $db;
+    private CampaignStatsPreAggregateReader $preAggregateReader;
+    private CampaignStatsV2Service $v2;
+
+    public function __construct(mysqli $db)
+    {
+        $this->db = $db;
+        $this->preAggregateReader = new CampaignStatsPreAggregateReader($db);
+        $this->v2 = new CampaignStatsV2Service($db);
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @return array<string, mixed>
+     */
+    public function getSummary(
+        array $campaignIds,
+        string $dateFrom,
+        string $dateTo,
+        string $timezone,
+        ?CampaignStatsQueryFilters $filters = null
+    ): array {
+        $campaignIds = $this->normalizeIds($campaignIds);
+        $this->assertMultiFilters($filters ??= new CampaignStatsQueryFilters());
+        if (count($campaignIds) === 1) {
+            return $this->v2->getSummary($campaignIds[0], $dateFrom, $dateTo, $timezone, $filters);
+        }
+
+        ReportingQueryCancel::throwIfAborted();
+        $utcRange = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $timezone);
+        $totals = null;
+        $source = 'raw_clicks_cover';
+
+        if ($this->preAggregateReader->canUseSummary($filters)) {
+            if (Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcRange['from'], $utcRange['to'])) {
+                $summaryDateFrom = substr($utcRange['from'], 0, 10);
+                $summaryDateTo = substr($utcRange['to'], 0, 10);
+                // Per-campaign reliability: aggregate ratio can hide one incomplete campaign.
+                if ($this->allCampaignsSummaryReliable($campaignIds, $summaryDateFrom, $summaryDateTo)) {
+                    $totals = $this->preAggregateReader->querySummaryTotals(
+                        $campaignIds,
+                        $summaryDateFrom,
+                        $summaryDateTo,
+                        $filters
+                    );
+                    if ($totals !== null) {
+                        $source = 'pre_aggregate';
+                    }
+                }
+            }
+        }
+
+        if ($totals === null) {
+            $totals = $this->queryLeanSummaryTotalsMulti(
+                $campaignIds,
+                $utcRange['from'],
+                $utcRange['to'],
+                $filters
+            );
+            $source = 'raw_clicks_cover';
+        }
+
+        if ($totals === null) {
+            $totals = [
+                'visitors' => 0,
+                'lp_clicks' => 0,
+                'direct_clicks' => 0,
+                'conversions' => 0,
+                'optins' => 0,
+                'bot_clicks' => 0,
+                'manual_cost' => 0.0,
+                'revenue' => 0.0,
+            ];
+            $source = 'empty';
+        }
+
+        $totalCost = $this->resolveTotalCost(
+            $campaignIds,
+            $utcRange['from'],
+            $utcRange['to'],
+            $timezone,
+            (float) ($totals['manual_cost'] ?? 0)
+        );
+
+        return $this->formatSummaryPayload(
+            $campaignIds,
+            $dateFrom,
+            $dateTo,
+            $timezone,
+            $totals,
+            $totalCost,
+            $source
+        );
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @return array{labels: list<string>, datasets: array<string, list<float|int>>, granularity: string}
+     */
+    public function getChart(
+        array $campaignIds,
+        string $dateFrom,
+        string $dateTo,
+        string $timezone,
+        string $granularity = 'auto',
+        ?CampaignStatsQueryFilters $filters = null
+    ): array {
+        $campaignIds = $this->normalizeIds($campaignIds);
+        $this->assertMultiFilters($filters ??= new CampaignStatsQueryFilters());
+        if (count($campaignIds) === 1) {
+            return $this->v2->getChart($campaignIds[0], $dateFrom, $dateTo, $timezone, $granularity, $filters);
+        }
+
+        ReportingQueryCancel::throwIfAborted();
+        $utcRange = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $timezone);
+        $isSingleDay = ($dateFrom === $dateTo);
+        $useHourly = ($granularity === 'hour') || ($granularity === 'auto' && $isSingleDay);
+
+        if ($useHourly) {
+            return $this->chartHourlyMulti(
+                $campaignIds,
+                $dateFrom,
+                $utcRange['from'],
+                $utcRange['to'],
+                $timezone,
+                $filters
+            );
+        }
+
+        return $this->chartDailyMulti(
+            $campaignIds,
+            $dateFrom,
+            $dateTo,
+            $utcRange['from'],
+            $utcRange['to'],
+            $timezone,
+            $filters
+        );
+    }
+
+    /**
+     * Chart insights for multi: hour + day_of_week via summary-safe breakdown.
+     *
+     * @param list<int> $campaignIds
+     * @return array<string, mixed>
+     */
+    public function getChartInsights(
+        array $campaignIds,
+        string $dateFrom,
+        string $dateTo,
+        string $timezone,
+        ?CampaignStatsQueryFilters $filters = null
+    ): array {
+        $campaignIds = $this->normalizeIds($campaignIds);
+        $this->assertMultiFilters($filters ??= new CampaignStatsQueryFilters());
+        if (count($campaignIds) === 1) {
+            return $this->v2->getChartInsights($campaignIds[0], $dateFrom, $dateTo, $timezone, $filters);
+        }
+
+        $hour = $this->insightFromBreakdown($campaignIds, $dateFrom, $dateTo, $timezone, 'hour', $filters);
+        $dayOfWeek = $this->insightFromBreakdown($campaignIds, $dateFrom, $dateTo, $timezone, 'day_of_week', $filters);
+
+        return [
+            'hour' => $hour,
+            'day_of_week' => $dayOfWeek,
+            'highlights' => [
+                'best_hour' => $this->insightExtreme($hour, true),
+                'worst_hour' => $this->insightExtreme($hour, false),
+                'best_day' => $this->insightExtreme($dayOfWeek, true),
+                'worst_day' => $this->insightExtreme($dayOfWeek, false),
+            ],
+        ];
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @param list<string> $dimensions
+     * @param list<array{dimension: string, value: string}> $parentPath
+     * @return array<string, mixed>
+     */
+    public function getBreakdown(
+        array $campaignIds,
+        string $dateFrom,
+        string $dateTo,
+        string $timezone,
+        array $dimensions,
+        array $parentPath,
+        int $page,
+        int $perPage,
+        string $sort = 'clicks',
+        string $order = 'desc',
+        ?CampaignStatsQueryFilters $filters = null,
+        string $layout = 'nested'
+    ): array {
+        $campaignIds = $this->normalizeIds($campaignIds);
+        $this->assertMultiFilters($filters ??= new CampaignStatsQueryFilters());
+        if (count($campaignIds) === 1) {
+            return $this->v2->getBreakdown(
+                $campaignIds[0],
+                $dateFrom,
+                $dateTo,
+                $timezone,
+                $dimensions,
+                $parentPath,
+                $page,
+                $perPage,
+                $sort,
+                $order,
+                $filters,
+                false,
+                $layout
+            );
+        }
+
+        ReportingQueryCancel::throwIfAborted();
+        $dimensions = array_values(array_filter(array_map('strval', $dimensions)));
+        if ($dimensions === []) {
+            throw new \InvalidArgumentException('At least one breakdown dimension is required.');
+        }
+        if ($parentPath !== []) {
+            throw new \InvalidArgumentException('Nested breakdown expand is not available for multi-campaign reports.');
+        }
+        if ($layout === 'flat' && count($dimensions) > 1) {
+            throw new \InvalidArgumentException('Flat multi-dimension layout is not available for multi-campaign reports.');
+        }
+
+        $groupBy = $dimensions[0];
+        // Hour L0 is lean cover — for multi we only allow day_of_week/date/week/offer/landing/campaign from summary.
+        // Hour: use lean cover IN like chart.
+        if (!in_array($groupBy, self::ALLOWED_BREAKDOWN_DIMS, true) && $groupBy !== 'hour') {
+            throw new \InvalidArgumentException(
+                'Dimension "' . $groupBy . '" is not available for multi-campaign reports. '
+                . 'Use Campaign, Date, Week, Day of week, Offer, Landing, or Hour.'
+            );
+        }
+
+        $utcRange = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $timezone);
+        $rows = [];
+
+        if ($groupBy === 'hour') {
+            $chart = $this->chartHourlyMulti(
+                $campaignIds,
+                $dateFrom,
+                $utcRange['from'],
+                $utcRange['to'],
+                $timezone,
+                $filters
+            );
+            foreach ($chart['labels'] as $i => $label) {
+                $visitors = (int) ($chart['datasets']['visitors'][$i] ?? 0);
+                $clicks = (int) ($chart['datasets']['clicks'][$i] ?? 0);
+                $conversions = (int) ($chart['datasets']['conversions'][$i] ?? 0);
+                $cost = (float) ($chart['datasets']['cost'][$i] ?? 0);
+                $revenue = (float) ($chart['datasets']['revenue'][$i] ?? 0);
+                $rows[] = [
+                    'group' => (string) $i,
+                    'group_key' => (string) $i,
+                    'group_label' => (string) $label,
+                    'name' => (string) $label,
+                    'clicks' => $visitors,
+                    'lp_clicks' => $clicks,
+                    'action_clicks' => $clicks,
+                    'direct_clicks' => 0,
+                    'conversions' => $conversions,
+                    'cost' => $cost,
+                    'revenue' => $revenue,
+                    'profit' => $revenue - $cost,
+                ];
+            }
+        } else {
+            $canUtc = Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcRange['from'], $utcRange['to']);
+            $summaryDateFrom = substr($utcRange['from'], 0, 10);
+            $summaryDateTo = substr($utcRange['to'], 0, 10);
+            $useSummary = $canUtc && $this->allCampaignsSummaryReliable($campaignIds, $summaryDateFrom, $summaryDateTo);
+            if ($useSummary) {
+                $fetched = $this->preAggregateReader->queryBreakdownRows(
+                    $campaignIds,
+                    $groupBy,
+                    $summaryDateFrom,
+                    $summaryDateTo,
+                    [],
+                    $filters
+                );
+                $rows = $fetched ?? [];
+            } elseif ($groupBy === 'campaign') {
+                $rows = $this->queryLeanCampaignBreakdown(
+                    $campaignIds,
+                    $utcRange['from'],
+                    $utcRange['to'],
+                    $filters
+                );
+            } else {
+                throw new \InvalidArgumentException(
+                    'Multi-campaign breakdown for this dimension needs a reliable daily summary for every selected campaign. Try UTC dates, Campaign dimension, or a shorter range.'
+                );
+            }
+
+            // Overlay batch API costs for Campaign dim (exact per row); others keep summary manual cost
+            // and add a proportional share of combined API spend.
+            $costByCampaign = $this->batchCostByCampaignId(
+                $campaignIds,
+                $utcRange['from'],
+                $utcRange['to'],
+                $timezone
+            );
+            if ($groupBy === 'campaign') {
+                foreach ($rows as &$row) {
+                    $cid = (int) ($row['group'] ?? $row['group_key'] ?? 0);
+                    $manual = (float) ($row['cost'] ?? 0);
+                    $apiTotal = (float) ($costByCampaign[$cid] ?? $manual);
+                    $row['cost'] = round($apiTotal, 4);
+                    $row['profit'] = round((float) ($row['revenue'] ?? 0) - $apiTotal, 4);
+                }
+                unset($row);
+            } else {
+                $manualSum = 0.0;
+                $visitorSum = 0;
+                foreach ($rows as $row) {
+                    $manualSum += (float) ($row['cost'] ?? 0);
+                    $visitorSum += (int) ($row['clicks'] ?? 0);
+                }
+                $combinedApi = array_sum($costByCampaign);
+                $apiExtra = max(0.0, $combinedApi - $manualSum);
+                foreach ($rows as &$row) {
+                    $share = $visitorSum > 0
+                        ? ((int) ($row['clicks'] ?? 0) / $visitorSum)
+                        : 0.0;
+                    $cost = (float) ($row['cost'] ?? 0) + ($apiExtra * $share);
+                    $row['cost'] = round($cost, 4);
+                    $row['profit'] = round((float) ($row['revenue'] ?? 0) - $cost, 4);
+                }
+                unset($row);
+            }
+        }
+
+        $sortKey = $sort === 'group' || $sort === 'name' ? 'name' : $sort;
+        usort($rows, static function (array $a, array $b) use ($sortKey, $order): int {
+            $av = $a[$sortKey] ?? $a['clicks'] ?? 0;
+            $bv = $b[$sortKey] ?? $b['clicks'] ?? 0;
+            if (is_string($av) || is_string($bv)) {
+                $cmp = strcasecmp((string) $av, (string) $bv);
+            } else {
+                $cmp = $av <=> $bv;
+            }
+
+            return $order === 'asc' ? $cmp : -$cmp;
+        });
+
+        $total = count($rows);
+        $perPage = max(1, min(200, $perPage));
+        $page = max(1, $page);
+        $slice = array_slice($rows, ($page - 1) * $perPage, $perPage);
+
+        $totals = [
+            'clicks' => 0,
+            'lp_clicks' => 0,
+            'conversions' => 0,
+            'cost' => 0.0,
+            'revenue' => 0.0,
+            'profit' => 0.0,
+        ];
+        foreach ($rows as $row) {
+            $totals['clicks'] += (int) ($row['clicks'] ?? 0);
+            $totals['lp_clicks'] += (int) ($row['lp_clicks'] ?? $row['action_clicks'] ?? 0);
+            $totals['conversions'] += (int) ($row['conversions'] ?? 0);
+            $totals['cost'] += (float) ($row['cost'] ?? 0);
+            $totals['revenue'] += (float) ($row['revenue'] ?? 0);
+        }
+        $totals['profit'] = $totals['revenue'] - $totals['cost'];
+        $totals['cost'] = round($totals['cost'], 4);
+        $totals['revenue'] = round($totals['revenue'], 4);
+        $totals['profit'] = round($totals['profit'], 4);
+
+        return [
+            'rows' => $slice,
+            'total' => $total,
+            'page' => $page,
+            'per_page' => $perPage,
+            'totals' => $totals,
+            'dimension' => $groupBy,
+            'level' => 0,
+            'layout' => 'nested',
+            'dimensions' => [$groupBy],
+            'has_children' => false,
+            'multi_campaign' => true,
+            'campaign_ids' => $campaignIds,
+        ];
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @return list<array<string, mixed>>
+     */
+    public function getDimensions(array $campaignIds): array
+    {
+        $labels = [
+            'campaign' => 'Campaign',
+            'date' => 'Date',
+            'week' => 'Week',
+            'day_of_week' => 'Day of week',
+            'hour' => 'Hour',
+            'offer' => 'Offer',
+            'landing' => 'Landing page',
+        ];
+        $out = [];
+        foreach (array_merge(['campaign'], array_diff(self::ALLOWED_BREAKDOWN_DIMS, ['campaign']), ['hour']) as $key) {
+            $out[] = [
+                'key' => $key,
+                'label' => $labels[$key] ?? $key,
+                'group' => 'multi',
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @return array<string, mixed>
+     */
+    public function getCampaignMeta(array $campaignIds, string $dateFrom, string $dateTo, string $timezone): array
+    {
+        $campaignIds = $this->normalizeIds($campaignIds);
+        if (count($campaignIds) === 1) {
+            return $this->v2->getCampaignMeta($campaignIds[0], $dateFrom, $dateTo, $timezone);
+        }
+
+        // Union offer / landing / traffic source from summary across scope (no token filters).
+        $utcRange = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $timezone);
+        $from = substr($utcRange['from'], 0, 10);
+        $to = substr($utcRange['to'], 0, 10);
+        $offers = $this->preAggregateReader->queryMetaDistinct($campaignIds[0], $from, $to, 'offer');
+        // queryMetaDistinct is still single-campaign — union manually
+        $offerMap = [];
+        $landingMap = [];
+        $tsMap = [];
+        foreach ($campaignIds as $cid) {
+            foreach (['offer' => &$offerMap, 'landing' => &$landingMap, 'traffic_source' => &$tsMap] as $kind => &$map) {
+                $found = $this->preAggregateReader->queryMetaDistinct($cid, $from, $to, $kind);
+                if (!is_array($found)) {
+                    continue;
+                }
+                foreach ($found as $row) {
+                    $map[(string) ($row['id'] ?? '')] = $row;
+                }
+            }
+            unset($map);
+        }
+
+        return [
+            'campaign_id' => 0,
+            'campaign_ids' => $campaignIds,
+            'multi_campaign' => true,
+            'auto_detect' => false,
+            'traffic_source_id' => null,
+            'traffic_sources' => array_values($tsMap),
+            'show_traffic_source_filter' => count($tsMap) > 1,
+            'offers' => array_values($offerMap),
+            'landing_pages' => array_values($landingMap),
+            'filter_tokens' => [],
+            'flow_type' => null,
+        ];
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     */
+    private function allCampaignsSummaryReliable(array $campaignIds, string $dateFrom, string $dateTo): bool
+    {
+        foreach ($campaignIds as $cid) {
+            if (!TimezoneSummaryBlend::isSummaryReliable($this->db, [(int) $cid], $dateFrom, $dateTo)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Cover-index Campaign L0 when daily summary is incomplete for any selected campaign.
+     *
+     * @param list<int> $campaignIds
+     * @return list<array<string, mixed>>
+     */
+    private function queryLeanCampaignBreakdown(
+        array $campaignIds,
+        string $utcFrom,
+        string $utcTo,
+        CampaignStatsQueryFilters $filters
+    ): array {
+        $placeholders = implode(',', array_fill(0, count($campaignIds), '?'));
+        $force = '';
+        $idx = $this->db->query(
+            "SELECT 1 FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
+               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
+        );
+        if ($idx && $idx->num_rows > 0) {
+            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
+        }
+        $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
+        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', []);
+        $included = $hasExclusionFlag ? ' AND cl.exclude_from_stats = 0' : '';
+
+        $sql = "
+            SELECT cl.campaign_id AS group_key,
+                   c.name AS group_label,
+                   COUNT(*) AS clicks,
+                   SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
+                   SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN 1 ELSE 0 END) AS direct_clicks,
+                   COALESCE(SUM(cl.cost), 0) AS cost
+            FROM clicks cl{$force}
+            LEFT JOIN campaigns c ON c.id = cl.campaign_id
+            WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$included}{$filterSql}
+            GROUP BY cl.campaign_id, c.name
+        ";
+        $types = str_repeat('i', count($campaignIds)) . 'ss' . $filterTypes;
+        $params = array_merge($campaignIds, [$utcFrom, $utcTo], $filterParams);
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return [];
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $rows = [];
+        $byId = [];
+        while ($row = $result->fetch_assoc()) {
+            $cid = (int) ($row['group_key'] ?? 0);
+            $byId[$cid] = [
+                'group' => (string) $cid,
+                'group_key' => (string) $cid,
+                'group_label' => (string) ($row['group_label'] ?? ('#' . $cid)),
+                'name' => (string) ($row['group_label'] ?? ('#' . $cid)),
+                'clicks' => (int) ($row['clicks'] ?? 0),
+                'lp_clicks' => (int) ($row['lp_clicks'] ?? 0),
+                'direct_clicks' => (int) ($row['direct_clicks'] ?? 0),
+                'action_clicks' => (int) ($row['lp_clicks'] ?? 0) + (int) ($row['direct_clicks'] ?? 0),
+                'conversions' => 0,
+                'cost' => (float) ($row['cost'] ?? 0),
+                'revenue' => 0.0,
+                'profit' => 0.0,
+            ];
+        }
+        $stmt->close();
+
+        $convSql = "
+            SELECT cl.campaign_id AS group_key,
+                   COUNT(*) AS conversions,
+                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+            FROM clicks cl{$force}
+            INNER JOIN conversions cv ON cv.click_id = cl.click_id
+            WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$included}{$filterSql}
+            GROUP BY cl.campaign_id
+        ";
+        $convStmt = $this->db->prepare($convSql);
+        if ($convStmt !== false) {
+            $convStmt->bind_param($types, ...$params);
+            $convStmt->execute();
+            $convRes = $convStmt->get_result();
+            while ($row = $convRes->fetch_assoc()) {
+                $cid = (int) ($row['group_key'] ?? 0);
+                if (!isset($byId[$cid])) {
+                    continue;
+                }
+                $byId[$cid]['conversions'] = (int) ($row['conversions'] ?? 0);
+                $byId[$cid]['revenue'] = (float) ($row['revenue'] ?? 0);
+                $byId[$cid]['profit'] = $byId[$cid]['revenue'] - (float) $byId[$cid]['cost'];
+            }
+            $convStmt->close();
+        }
+
+        return array_values($byId);
+    }
+
+    /**
+     * @param list<int> $ids
+     * @return list<int>
+     */
+    private function normalizeIds(array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), static fn (int $id): bool => $id > 0)));
+        sort($ids);
+        if ($ids === []) {
+            throw new \InvalidArgumentException('At least one campaign is required.');
+        }
+        if (count($ids) > CampaignStatsMultiScope::MAX_CAMPAIGNS) {
+            throw new \InvalidArgumentException(
+                'Too many campaigns selected (max ' . CampaignStatsMultiScope::MAX_CAMPAIGNS . ').'
+            );
+        }
+
+        return $ids;
+    }
+
+    private function assertMultiFilters(?CampaignStatsQueryFilters $filters): void
+    {
+        $filters ??= new CampaignStatsQueryFilters();
+        if ($filters->hasTokenFilter()) {
+            throw new \InvalidArgumentException('Token filters are not available for multi-campaign reports.');
+        }
+        if ($filters->requiresScopedCost()) {
+            throw new \InvalidArgumentException('Scoped cost filters are not available for multi-campaign reports.');
+        }
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @param array<string, mixed> $totals
+     * @return array<string, mixed>
+     */
+    private function formatSummaryPayload(
+        array $campaignIds,
+        string $dateFrom,
+        string $dateTo,
+        string $timezone,
+        array $totals,
+        float $totalCost,
+        string $source
+    ): array {
+        $visitorsCount = (int) ($totals['visitors'] ?? 0);
+        $lpClicksCount = (int) ($totals['lp_clicks'] ?? 0);
+        $directClicksCount = (int) ($totals['direct_clicks'] ?? 0);
+        $conversionsCount = (int) ($totals['conversions'] ?? 0);
+        $optinsCount = (int) ($totals['optins'] ?? 0);
+        $botClicksCount = (int) ($totals['bot_clicks'] ?? 0);
+        $revenue = (float) ($totals['revenue'] ?? 0);
+        $profit = $revenue - $totalCost;
+        $roi = $totalCost > 0 ? (($revenue - $totalCost) / $totalCost) * 100 : 0.0;
+        $cr = $visitorsCount > 0 ? ($conversionsCount / $visitorsCount) * 100 : 0.0;
+        $ctr = $visitorsCount > 0 ? ($lpClicksCount / $visitorsCount) * 100 : 0.0;
+        $totalTraffic = $visitorsCount + $botClicksCount;
+        $botPct = $totalTraffic > 0 ? ($botClicksCount / $totalTraffic) * 100 : 0.0;
+
+        return [
+            'campaign_id' => 0,
+            'campaign_ids' => $campaignIds,
+            'multi_campaign' => true,
+            'date_from' => $dateFrom,
+            'date_to' => $dateTo,
+            'timezone' => $timezone,
+            'visitors' => $visitorsCount,
+            'clicks' => $lpClicksCount + $directClicksCount,
+            'lp_clicks' => $lpClicksCount,
+            'direct_clicks' => $directClicksCount,
+            'conversions' => $conversionsCount,
+            'optins' => $optinsCount,
+            'bot_clicks' => $botClicksCount,
+            'bot_pct' => round($botPct, 2),
+            'conversion_rate' => round($cr, 2),
+            'ctr' => round($ctr, 2),
+            'cost' => round($totalCost, 4),
+            'revenue' => round($revenue, 4),
+            'profit' => round($profit, 4),
+            'roi' => round($roi, 2),
+            'source' => $source,
+        ];
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     */
+    private function resolveTotalCost(
+        array $campaignIds,
+        string $utcFrom,
+        string $utcTo,
+        string $timezone,
+        float $manualCost
+    ): float {
+        $byId = $this->batchCostByCampaignId($campaignIds, $utcFrom, $utcTo, $timezone);
+        $sum = array_sum($byId);
+        // batchCost already includes manual for FB API campaigns; for pure manual it's summary/manual peel.
+        // If batch returned empty maps, fall back to manual.
+        if ($byId === []) {
+            return $manualCost;
+        }
+
+        return (float) $sum;
+    }
+
+    /**
+     * Per-campaign final cost (manual + API peel), same split as CampaignListStatsService.
+     *
+     * @param list<int> $campaignIds
+     * @return array<int, float>
+     */
+    private function batchCostByCampaignId(
+        array $campaignIds,
+        string $utcFrom,
+        string $utcTo,
+        string $timezone
+    ): array {
+        $manualById = $this->manualCostByCampaignFromSummary($campaignIds, substr($utcFrom, 0, 10), substr($utcTo, 0, 10));
+        $fbIds = [];
+        $gaIds = [];
+        $placeholders = implode(',', array_fill(0, count($campaignIds), '?'));
+        $types = str_repeat('i', count($campaignIds));
+        $stmt = $this->db->prepare(
+            "SELECT id, facebook_marketing_ad_account_id, google_ads_integration_id
+             FROM campaigns WHERE id IN ({$placeholders})"
+        );
+        if ($stmt !== false) {
+            $stmt->bind_param($types, ...$campaignIds);
+            $stmt->execute();
+            $res = $stmt->get_result();
+            while ($row = $res->fetch_assoc()) {
+                $id = (int) $row['id'];
+                if (!empty($row['facebook_marketing_ad_account_id'])) {
+                    $fbIds[] = $id;
+                }
+                if (!empty($row['google_ads_integration_id'])) {
+                    $gaIds[] = $id;
+                }
+            }
+            $stmt->close();
+        }
+
+        $fbMap = [];
+        if ($fbIds !== []) {
+            try {
+                $fbMap = (new FacebookCostAggregator($this->db))
+                    ->getAggregatedCostsByCampaignIds($fbIds, $utcFrom, $utcTo, $timezone);
+            } catch (\Throwable $e) {
+                error_log('CampaignStatsMultiService FB cost: ' . $e->getMessage());
+            }
+        }
+        $gaMap = [];
+        if ($gaIds !== []) {
+            try {
+                $gaMap = (new \SimpleKuma\GoogleAds\GoogleAdsCostAggregator($this->db))
+                    ->getGoogleAdsCostsByCampaignIds($gaIds, $utcFrom, $utcTo);
+            } catch (\Throwable $e) {
+                error_log('CampaignStatsMultiService GA cost: ' . $e->getMessage());
+            }
+        }
+        $honeyMap = [];
+        try {
+            $honeyMap = (new HoneycombCostAggregator($this->db))
+                ->getCostsByCampaignIds($campaignIds, $utcFrom, $utcTo, $timezone);
+        } catch (\Throwable $e) {
+            error_log('CampaignStatsMultiService Honeycomb cost: ' . $e->getMessage());
+        }
+        $nbMap = [];
+        try {
+            $nbMap = (new \SimpleKuma\NewsBreak\NewsBreakCostAggregator($this->db))
+                ->getCostsByCampaignIds($campaignIds, $utcFrom, $utcTo);
+        } catch (\Throwable $e) {
+            error_log('CampaignStatsMultiService NewsBreak cost: ' . $e->getMessage());
+        }
+
+        $out = [];
+        foreach ($campaignIds as $id) {
+            $manual = (float) ($manualById[$id] ?? 0);
+            $cost = $manual;
+            if (isset($fbMap[$id])) {
+                $cost = $manual + max(0.0, (float) $fbMap[$id] - $manual);
+            }
+            if (isset($gaMap[$id])) {
+                $cost += (float) $gaMap[$id];
+            }
+            if (isset($honeyMap[$id])) {
+                $cost += (float) $honeyMap[$id];
+            }
+            if (isset($nbMap[$id])) {
+                $cost += (float) $nbMap[$id];
+            }
+            $out[$id] = $cost;
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @return array<int, float>
+     */
+    private function manualCostByCampaignFromSummary(array $campaignIds, string $dateFrom, string $dateTo): array
+    {
+        $out = [];
+        foreach ($campaignIds as $id) {
+            $out[$id] = 0.0;
+        }
+        $placeholders = implode(',', array_fill(0, count($campaignIds), '?'));
+        $types = str_repeat('i', count($campaignIds)) . 'ss';
+        $params = array_merge($campaignIds, [$dateFrom, $dateTo]);
+        $stmt = $this->db->prepare(
+            "SELECT campaign_id, COALESCE(SUM(cost), 0) AS manual_cost
+             FROM clicks_daily_summary
+             WHERE campaign_id IN ({$placeholders}) AND summary_date >= ? AND summary_date <= ?
+             GROUP BY campaign_id"
+        );
+        if ($stmt === false) {
+            return $out;
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        while ($row = $res->fetch_assoc()) {
+            $out[(int) $row['campaign_id']] = (float) $row['manual_cost'];
+        }
+        $stmt->close();
+
+        return $out;
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @return array{visitors: int, lp_clicks: int, direct_clicks: int, conversions: int, optins: int, bot_clicks: int, manual_cost: float, revenue: float}|null
+     */
+    private function queryLeanSummaryTotalsMulti(
+        array $campaignIds,
+        string $utcFrom,
+        string $utcTo,
+        CampaignStatsQueryFilters $filters
+    ): ?array {
+        $placeholders = implode(',', array_fill(0, count($campaignIds), '?'));
+        $force = '';
+        $idx = $this->db->query(
+            "SELECT 1 FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
+               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
+        );
+        if ($idx && $idx->num_rows > 0) {
+            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
+        }
+        $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
+        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', []);
+
+        if ($hasExclusionFlag) {
+            $sql = "
+                SELECT SUM(CASE WHEN cl.exclude_from_stats = 0 THEN 1 ELSE 0 END) AS visitors,
+                       SUM(CASE WHEN cl.exclude_from_stats = 0 AND cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
+                       SUM(CASE WHEN cl.exclude_from_stats = 0 AND cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN 1 ELSE 0 END) AS direct_clicks,
+                       SUM(CASE WHEN cl.exclude_from_stats = 1 THEN 1 ELSE 0 END) AS bot_clicks,
+                       COALESCE(SUM(CASE WHEN cl.exclude_from_stats = 0 THEN cl.cost ELSE 0 END), 0) AS manual_cost
+                FROM clicks cl{$force}
+                WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$filterSql}
+            ";
+        } else {
+            $sql = "
+                SELECT COUNT(*) AS visitors,
+                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
+                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN 1 ELSE 0 END) AS direct_clicks,
+                       0 AS bot_clicks,
+                       COALESCE(SUM(cl.cost), 0) AS manual_cost
+                FROM clicks cl{$force}
+                WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$filterSql}
+            ";
+        }
+
+        $types = str_repeat('i', count($campaignIds)) . 'ss' . $filterTypes;
+        $params = array_merge($campaignIds, [$utcFrom, $utcTo], $filterParams);
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return null;
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc() ?: [];
+        $stmt->close();
+
+        $includedSql = $hasExclusionFlag ? ' AND cl.exclude_from_stats = 0' : '';
+        $convSql = "
+            SELECT COUNT(*) AS conversions,
+                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+            FROM clicks cl{$force}
+            INNER JOIN conversions cv ON cv.click_id = cl.click_id
+            WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}
+        ";
+        $conversions = 0;
+        $revenue = 0.0;
+        $convStmt = $this->db->prepare($convSql);
+        if ($convStmt !== false) {
+            $convStmt->bind_param($types, ...$params);
+            $convStmt->execute();
+            $convRow = $convStmt->get_result()->fetch_assoc() ?: [];
+            $convStmt->close();
+            $conversions = (int) ($convRow['conversions'] ?? 0);
+            $revenue = (float) ($convRow['revenue'] ?? 0);
+        }
+
+        return [
+            'visitors' => (int) ($row['visitors'] ?? 0),
+            'lp_clicks' => (int) ($row['lp_clicks'] ?? 0),
+            'direct_clicks' => (int) ($row['direct_clicks'] ?? 0),
+            'conversions' => $conversions,
+            'optins' => 0,
+            'bot_clicks' => (int) ($row['bot_clicks'] ?? 0),
+            'manual_cost' => (float) ($row['manual_cost'] ?? 0),
+            'revenue' => $revenue,
+        ];
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @return array{labels: list<string>, datasets: array<string, list<float|int>>, granularity: string}
+     */
+    private function chartDailyMulti(
+        array $campaignIds,
+        string $dateFrom,
+        string $dateTo,
+        string $utcFrom,
+        string $utcTo,
+        string $timezone,
+        CampaignStatsQueryFilters $filters
+    ): array {
+        if ($this->preAggregateReader->canUseSummary($filters)
+            && Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcFrom, $utcTo)
+        ) {
+            $summaryDateFrom = substr($utcFrom, 0, 10);
+            $summaryDateTo = substr($utcTo, 0, 10);
+            if ($this->allCampaignsSummaryReliable($campaignIds, $summaryDateFrom, $summaryDateTo)) {
+                $rows = $this->preAggregateReader->queryChartDailyRows(
+                    $campaignIds,
+                    $summaryDateFrom,
+                    $summaryDateTo,
+                    $filters
+                );
+                if ($rows !== null) {
+                    $labels = [];
+                    $datasets = [
+                        'visitors' => [],
+                        'clicks' => [],
+                        'conversions' => [],
+                        'revenue' => [],
+                        'cost' => [],
+                    ];
+                    foreach ($rows as $row) {
+                        $labels[] = (string) ($row['day'] ?? '');
+                        $datasets['visitors'][] = (int) ($row['visitors'] ?? 0);
+                        $datasets['clicks'][] = (int) ($row['lp_clicks'] ?? 0) + (int) ($row['direct_clicks'] ?? 0);
+                        $datasets['conversions'][] = (int) ($row['conversions'] ?? 0);
+                        $datasets['revenue'][] = (float) ($row['revenue'] ?? 0);
+                        $datasets['cost'][] = (float) ($row['manual_cost'] ?? 0);
+                    }
+                    $filled = CampaignStatsExpressions::fillChartDailySeries($dateFrom, $dateTo, $labels, $datasets);
+
+                    // Distribute combined API extra across days by visitor share.
+                    $manualSum = array_sum($filled['datasets']['cost']);
+                    $visitorSum = array_sum($filled['datasets']['visitors']);
+                    $combined = array_sum($this->batchCostByCampaignId($campaignIds, $utcFrom, $utcTo, $timezone));
+                    $apiExtra = max(0.0, $combined - $manualSum);
+                    if ($apiExtra > 0 && $visitorSum > 0) {
+                        foreach ($filled['datasets']['cost'] as $i => $c) {
+                            $share = ((int) $filled['datasets']['visitors'][$i]) / $visitorSum;
+                            $filled['datasets']['cost'][$i] = round((float) $c + $apiExtra * $share, 4);
+                        }
+                    }
+
+                    return [
+                        'labels' => $filled['labels'],
+                        'datasets' => $filled['datasets'],
+                        'granularity' => 'day',
+                    ];
+                }
+            }
+        }
+
+        // Fallback: empty filled series for the range
+        $filled = CampaignStatsExpressions::fillChartDailySeries($dateFrom, $dateTo, [], [
+            'visitors' => [],
+            'clicks' => [],
+            'conversions' => [],
+            'revenue' => [],
+            'cost' => [],
+        ]);
+
+        return [
+            'labels' => $filled['labels'],
+            'datasets' => $filled['datasets'],
+            'granularity' => 'day',
+        ];
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @return array{labels: list<string>, datasets: array<string, list<float|int>>, granularity: string}
+     */
+    private function chartHourlyMulti(
+        array $campaignIds,
+        string $dateFrom,
+        string $utcFrom,
+        string $utcTo,
+        string $timezone,
+        CampaignStatsQueryFilters $filters
+    ): array {
+        $byHour = array_fill(0, 24, ['visitors' => 0, 'clicks' => 0, 'conversions' => 0, 'revenue' => 0.0, 'cost' => 0.0]);
+        if ($filters->hasActiveFilters()) {
+            // Multi + advanced filters: not supported beyond TS/offer/landing on summary paths.
+            // For hourly with filters, fall back to lean without filter (caller already asserts no token/scoped).
+        }
+
+        $placeholders = implode(',', array_fill(0, count($campaignIds), '?'));
+        $includedSql = '';
+        if (StatsExclusionFlag::columnExists($this->db, 'clicks')) {
+            $includedSql = ' AND cl.exclude_from_stats = 0';
+        }
+        $timezoneOffset = CampaignStatsExpressions::mysqlTimezoneOffset($timezone, $dateFrom);
+        $useUtcHour = ($timezoneOffset === '+00:00' || strtoupper($timezone) === 'UTC');
+        try {
+            $userTz = new \DateTimeZone($timezone);
+            $utcTz = new \DateTimeZone('UTC');
+            $dayStartLocal = new \DateTimeImmutable($dateFrom . ' 00:00:00', $userTz);
+            $utcDayStart = $dayStartLocal->setTimezone($utcTz)->format('Y-m-d H:i:s');
+        } catch (\Exception $e) {
+            $utcDayStart = $utcFrom;
+            $useUtcHour = true;
+        }
+
+        $force = '';
+        $idxCheck = $this->db->query(
+            "SELECT 1 FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
+               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
+        );
+        if ($idxCheck && $idxCheck->num_rows > 0) {
+            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
+        }
+
+        if ($useUtcHour) {
+            $hourExpr = 'HOUR(cl.ts)';
+            $types = str_repeat('i', count($campaignIds)) . 'ss';
+            $params = array_merge($campaignIds, [$utcFrom, $utcTo]);
+        } else {
+            $hourExpr = 'FLOOR(TIMESTAMPDIFF(SECOND, ?, cl.ts) / 3600)';
+            $types = 's' . str_repeat('i', count($campaignIds)) . 'ss';
+            $params = array_merge([$utcDayStart], $campaignIds, [$utcFrom, $utcTo]);
+        }
+
+        $sql = "
+            SELECT {$hourExpr} AS hour,
+                   COUNT(*) AS visitors,
+                   SUM(CASE WHEN cl.lp_click = 1 THEN 1 ELSE 0 END) AS clicks,
+                   COALESCE(SUM(cl.cost), 0) AS manual_cost
+            FROM clicks cl{$force}
+            WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?
+            {$includedSql}
+            GROUP BY hour
+            ORDER BY hour ASC
+        ";
+        $stmt = $this->db->prepare($sql);
+        if ($stmt !== false) {
+            $stmt->bind_param($types, ...$params);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            while ($row = $result->fetch_assoc()) {
+                $hour = (int) ($row['hour'] ?? -1);
+                if ($hour < 0 || $hour > 23) {
+                    continue;
+                }
+                $byHour[$hour]['visitors'] = (int) ($row['visitors'] ?? 0);
+                $byHour[$hour]['clicks'] = (int) ($row['clicks'] ?? 0);
+                $byHour[$hour]['cost'] = (float) ($row['manual_cost'] ?? 0);
+            }
+            $stmt->close();
+        }
+
+        if ($useUtcHour) {
+            $convHourExpr = 'HOUR(cl.ts)';
+            $convTypes = str_repeat('i', count($campaignIds)) . 'ss';
+            $convParams = array_merge($campaignIds, [$utcFrom, $utcTo]);
+        } else {
+            $convHourExpr = 'FLOOR(TIMESTAMPDIFF(SECOND, ?, cl.ts) / 3600)';
+            $convTypes = 's' . str_repeat('i', count($campaignIds)) . 'ss';
+            $convParams = array_merge([$utcDayStart], $campaignIds, [$utcFrom, $utcTo]);
+        }
+        $convSql = "
+            SELECT {$convHourExpr} AS hour,
+                   COUNT(*) AS conversions,
+                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+            FROM clicks cl{$force}
+            INNER JOIN conversions cv ON cv.click_id = cl.click_id
+            WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?
+            {$includedSql}
+            GROUP BY hour
+        ";
+        $convStmt = $this->db->prepare($convSql);
+        if ($convStmt !== false) {
+            $convStmt->bind_param($convTypes, ...$convParams);
+            $convStmt->execute();
+            $convRes = $convStmt->get_result();
+            while ($row = $convRes->fetch_assoc()) {
+                $hour = (int) ($row['hour'] ?? -1);
+                if ($hour < 0 || $hour > 23) {
+                    continue;
+                }
+                $byHour[$hour]['conversions'] = (int) ($row['conversions'] ?? 0);
+                $byHour[$hour]['revenue'] = (float) ($row['revenue'] ?? 0);
+            }
+            $convStmt->close();
+        }
+
+        // API cost: distribute day's API extra across hours by visitor share (no click cost joins).
+        $manualSum = 0.0;
+        $visitorSum = 0;
+        for ($h = 0; $h < 24; $h++) {
+            $manualSum += (float) $byHour[$h]['cost'];
+            $visitorSum += (int) $byHour[$h]['visitors'];
+        }
+        $combined = array_sum($this->batchCostByCampaignId($campaignIds, $utcFrom, $utcTo, $timezone));
+        $apiExtra = max(0.0, $combined - $manualSum);
+        if ($apiExtra > 0 && $visitorSum > 0) {
+            for ($h = 0; $h < 24; $h++) {
+                $share = ((int) $byHour[$h]['visitors']) / $visitorSum;
+                $byHour[$h]['cost'] = round((float) $byHour[$h]['cost'] + $apiExtra * $share, 4);
+            }
+        }
+
+        $labels = [];
+        $datasets = [
+            'visitors' => [],
+            'clicks' => [],
+            'conversions' => [],
+            'revenue' => [],
+            'cost' => [],
+        ];
+        for ($h = 0; $h < 24; $h++) {
+            $labels[] = ($h === 0 ? '12 AM' : ($h < 12 ? $h . ' AM' : ($h === 12 ? '12 PM' : ($h - 12) . ' PM')));
+            foreach (array_keys($datasets) as $key) {
+                $datasets[$key][] = $byHour[$h][$key];
+            }
+        }
+
+        return ['labels' => $labels, 'datasets' => $datasets, 'granularity' => 'hour'];
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @return array{labels: list<string>, visitors: list<int>, clicks: list<int>, conversions: list<int>, cost: list<float>, revenue: list<float>, profit: list<float>}
+     */
+    private function insightFromBreakdown(
+        array $campaignIds,
+        string $dateFrom,
+        string $dateTo,
+        string $timezone,
+        string $dimension,
+        CampaignStatsQueryFilters $filters
+    ): array {
+        try {
+            $bd = $this->getBreakdown(
+                $campaignIds,
+                $dateFrom,
+                $dateTo,
+                $timezone,
+                [$dimension],
+                [],
+                1,
+                50,
+                'group',
+                'asc',
+                $filters
+            );
+        } catch (\Throwable $e) {
+            return [
+                'labels' => [],
+                'visitors' => [],
+                'clicks' => [],
+                'conversions' => [],
+                'cost' => [],
+                'revenue' => [],
+                'profit' => [],
+            ];
+        }
+        $labels = [];
+        $visitors = [];
+        $clicks = [];
+        $conversions = [];
+        $cost = [];
+        $revenue = [];
+        $profit = [];
+        foreach ($bd['rows'] ?? [] as $row) {
+            $labels[] = (string) ($row['name'] ?? $row['group_label'] ?? $row['group'] ?? '');
+            $v = (int) ($row['clicks'] ?? $row['visitors'] ?? 0);
+            $visitors[] = $v;
+            $clicks[] = (int) ($row['lp_clicks'] ?? $row['action_clicks'] ?? 0);
+            $conversions[] = (int) ($row['conversions'] ?? 0);
+            $c = (float) ($row['cost'] ?? 0);
+            $r = (float) ($row['revenue'] ?? 0);
+            $cost[] = round($c, 4);
+            $revenue[] = round($r, 4);
+            $profit[] = round($r - $c, 4);
+        }
+
+        return [
+            'labels' => $labels,
+            'visitors' => $visitors,
+            'clicks' => $clicks,
+            'conversions' => $conversions,
+            'cost' => $cost,
+            'revenue' => $revenue,
+            'profit' => $profit,
+        ];
+    }
+
+    /**
+     * @param array{labels: list<string>, profit: list<float>} $series
+     * @return array{label: string, profit: float}|null
+     */
+    private function insightExtreme(array $series, bool $best): ?array
+    {
+        $labels = $series['labels'] ?? [];
+        $profits = $series['profit'] ?? [];
+        if ($labels === [] || $profits === []) {
+            return null;
+        }
+        $idx = 0;
+        $extreme = (float) $profits[0];
+        foreach ($profits as $i => $p) {
+            $p = (float) $p;
+            if ($best ? ($p > $extreme) : ($p < $extreme)) {
+                $extreme = $p;
+                $idx = (int) $i;
+            }
+        }
+
+        return [
+            'label' => (string) ($labels[$idx] ?? ''),
+            'profit' => round($extreme, 2),
+        ];
+    }
+}

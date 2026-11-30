@@ -73,6 +73,9 @@ class CampaignFormParser
             'cost_model' => (($post['cost_model'] ?? 'cpc') === 'cpm') ? 'cpm' : 'cpc',
             'min_postback_payout' => self::parseMinPostbackPayoutFromPost($post),
             'allow_multiple_conversions' => !empty($post['allow_multiple_conversions']),
+            'meta_capi_use_event_source_alias' => !empty($post['meta_capi_use_event_source_alias']),
+            'meta_capi_event_source_url' => isset($post['meta_capi_event_source_url'])
+                ? trim((string) $post['meta_capi_event_source_url']) : '',
             'fallback_offer_id' => !empty($post['fallback_offer_id']) ? (int)$post['fallback_offer_id'] : null,
             'tags' => !empty($post['tags']) ? trim((string)$post['tags']) : null,
             'traffic_source_postbacks' => self::parseTrafficSourcePostbacks($post, $trafficSourceId),
@@ -192,6 +195,9 @@ class CampaignFormParser
             'cost_model' => (($input['cost_model'] ?? 'cpc') === 'cpm') ? 'cpm' : 'cpc',
             'min_postback_payout' => self::parseMinPostbackPayoutFromArray($input),
             'allow_multiple_conversions' => !empty($input['allow_multiple_conversions']),
+            'meta_capi_use_event_source_alias' => !empty($input['meta_capi_use_event_source_alias']),
+            'meta_capi_event_source_url' => isset($input['meta_capi_event_source_url'])
+                ? trim((string) $input['meta_capi_event_source_url']) : '',
             'fallback_offer_id' => !empty($input['fallback_offer_id']) ? (int)$input['fallback_offer_id'] : null,
             'tags' => !empty($input['tags']) ? trim((string)$input['tags']) : null,
             'traffic_source_postbacks' => is_array($input['traffic_source_postbacks'] ?? null)

@@ -15,6 +15,8 @@ use SimpleKuma\Auth\Permission;
 use SimpleKuma\Database\DatabaseCompatibility;
 use SimpleKuma\Database\DbTimezone;
 use SimpleKuma\Entity\Campaign;
+use SimpleKuma\Stats\CampaignStatsMultiScope;
+use SimpleKuma\Stats\CampaignStatsMultiService;
 use SimpleKuma\Stats\CampaignStatsQueryFilters;
 use SimpleKuma\Stats\CampaignStatsResponseCache;
 use SimpleKuma\Stats\CampaignStatsV2Service;
@@ -67,20 +69,31 @@ if (connection_aborted()) {
 @set_time_limit(25);
 
 $action = trim((string)($_GET['action'] ?? 'summary'));
-$campaignId = isset($_GET['campaign_id']) ? (int)$_GET['campaign_id'] : 0;
+$campaignEntity = new Campaign($db);
 
-if ($campaignId < 1) {
+try {
+    $scope = CampaignStatsMultiScope::fromRequest($_GET, $campaignEntity);
+} catch (\InvalidArgumentException $e) {
     http_response_code(422);
-    echo json_encode(['ok' => false, 'error' => 'campaign_id is required']);
+    echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
     exit;
 }
 
-$campaignEntity = new Campaign($db);
-$campaignRow = $campaignEntity->getById($campaignId);
-if ($campaignRow === null) {
-    http_response_code(404);
-    echo json_encode(['ok' => false, 'error' => 'Campaign not found']);
-    exit;
+$campaignIds = $scope['ids'];
+$isMulti = $scope['is_multi'];
+$campaignId = $campaignIds[0];
+$campaignRow = null;
+
+foreach ($campaignIds as $cid) {
+    $row = $campaignEntity->getById($cid);
+    if ($row === null) {
+        http_response_code(404);
+        echo json_encode(['ok' => false, 'error' => 'Campaign not found: ' . $cid]);
+        exit;
+    }
+    if ($cid === $campaignId) {
+        $campaignRow = $row;
+    }
 }
 
 $today = Formatter::getTodayInTimezone($userTimezone);
@@ -90,9 +103,12 @@ $filters = CampaignStatsQueryFilters::fromRequest($_GET);
 
 try {
     $service = new CampaignStatsV2Service($db);
+    $multiService = $isMulti ? new CampaignStatsMultiService($db) : null;
 
     $cacheParts = [
-        'campaign_id' => $campaignId,
+        'campaign_id' => $isMulti ? 0 : $campaignId,
+        'campaign_ids' => $isMulti ? implode(',', $campaignIds) : (string) $campaignId,
+        'campaign_ids_all' => !empty($scope['is_all']) ? 1 : 0,
         'date_from' => $dateFrom,
         'date_to' => $dateTo,
         'timezone' => $userTimezone,
@@ -109,9 +125,15 @@ try {
     switch ($action) {
         case 'summary':
             $cacheKey = CampaignStatsResponseCache::makeKey($userId, 'summary', $cacheParts);
-            $payload = CampaignStatsResponseCache::remember($cacheKey, static function () use ($service, $campaignId, $dateFrom, $dateTo, $userTimezone, $filters) {
+            $payload = CampaignStatsResponseCache::remember($cacheKey, static function () use ($service, $multiService, $isMulti, $campaignIds, $campaignId, $dateFrom, $dateTo, $userTimezone, $filters) {
                 return ReportingConcurrencyGuard::run(
-                    static fn () => $service->getSummary($campaignId, $dateFrom, $dateTo, $userTimezone, $filters)
+                    static function () use ($service, $multiService, $isMulti, $campaignIds, $campaignId, $dateFrom, $dateTo, $userTimezone, $filters) {
+                        if ($isMulti && $multiService !== null) {
+                            return $multiService->getSummary($campaignIds, $dateFrom, $dateTo, $userTimezone, $filters);
+                        }
+
+                        return $service->getSummary($campaignId, $dateFrom, $dateTo, $userTimezone, $filters);
+                    }
                 );
             }, StatsResponseCache::TTL_SUMMARY);
             echo json_encode(['ok' => true, 'data' => $payload]);
@@ -121,9 +143,15 @@ try {
             $granularity = trim((string)($_GET['granularity'] ?? 'auto'));
             $cacheParts['granularity'] = $granularity;
             $cacheKey = CampaignStatsResponseCache::makeKey($userId, 'chart', $cacheParts);
-            $payload = CampaignStatsResponseCache::remember($cacheKey, static function () use ($service, $campaignId, $dateFrom, $dateTo, $userTimezone, $granularity, $filters) {
+            $payload = CampaignStatsResponseCache::remember($cacheKey, static function () use ($service, $multiService, $isMulti, $campaignIds, $campaignId, $dateFrom, $dateTo, $userTimezone, $granularity, $filters) {
                 return ReportingConcurrencyGuard::run(
-                    static fn () => $service->getChart($campaignId, $dateFrom, $dateTo, $userTimezone, $granularity, $filters)
+                    static function () use ($service, $multiService, $isMulti, $campaignIds, $campaignId, $dateFrom, $dateTo, $userTimezone, $granularity, $filters) {
+                        if ($isMulti && $multiService !== null) {
+                            return $multiService->getChart($campaignIds, $dateFrom, $dateTo, $userTimezone, $granularity, $filters);
+                        }
+
+                        return $service->getChart($campaignId, $dateFrom, $dateTo, $userTimezone, $granularity, $filters);
+                    }
                 );
             }, StatsResponseCache::TTL_CHART);
             echo json_encode(['ok' => true, 'data' => $payload]);
@@ -131,9 +159,15 @@ try {
 
         case 'chart_insights':
             $cacheKey = CampaignStatsResponseCache::makeKey($userId, 'chart_insights', $cacheParts);
-            $payload = CampaignStatsResponseCache::remember($cacheKey, static function () use ($service, $campaignId, $dateFrom, $dateTo, $userTimezone, $filters) {
+            $payload = CampaignStatsResponseCache::remember($cacheKey, static function () use ($service, $multiService, $isMulti, $campaignIds, $campaignId, $dateFrom, $dateTo, $userTimezone, $filters) {
                 return ReportingConcurrencyGuard::run(
-                    static fn () => $service->getChartInsights($campaignId, $dateFrom, $dateTo, $userTimezone, $filters)
+                    static function () use ($service, $multiService, $isMulti, $campaignIds, $campaignId, $dateFrom, $dateTo, $userTimezone, $filters) {
+                        if ($isMulti && $multiService !== null) {
+                            return $multiService->getChartInsights($campaignIds, $dateFrom, $dateTo, $userTimezone, $filters);
+                        }
+
+                        return $service->getChartInsights($campaignId, $dateFrom, $dateTo, $userTimezone, $filters);
+                    }
                 );
             }, StatsResponseCache::TTL_CHART);
             echo json_encode(['ok' => true, 'data' => $payload]);
@@ -141,7 +175,8 @@ try {
 
         case 'dimensions':
             $cacheKey = CampaignStatsResponseCache::makeKey($userId, 'dimensions', [
-                'campaign_id' => $campaignId,
+                'campaign_id' => $isMulti ? 0 : $campaignId,
+                'campaign_ids' => $isMulti ? implode(',', $campaignIds) : (string) $campaignId,
                 'date_from' => $dateFrom,
                 'date_to' => $dateTo,
                 'timezone' => $userTimezone,
@@ -149,11 +184,18 @@ try {
             ]);
             $payload = CampaignStatsResponseCache::remember($cacheKey, static function () use (
                 $service,
+                $multiService,
+                $isMulti,
+                $campaignIds,
                 $campaignId,
                 $dateFrom,
                 $dateTo,
                 $userTimezone
             ) {
+                if ($isMulti && $multiService !== null) {
+                    return $multiService->getDimensions($campaignIds);
+                }
+
                 return $service->getDimensions($campaignId, $dateFrom, $dateTo, $userTimezone);
             });
             echo json_encode(['ok' => true, 'data' => $payload]);
@@ -161,7 +203,8 @@ try {
 
         case 'meta':
             $cacheKey = CampaignStatsResponseCache::makeKey($userId, 'meta', [
-                'campaign_id' => $campaignId,
+                'campaign_id' => $isMulti ? 0 : $campaignId,
+                'campaign_ids' => $isMulti ? implode(',', $campaignIds) : (string) $campaignId,
                 'date_from' => $dateFrom,
                 'date_to' => $dateTo,
                 'timezone' => $userTimezone,
@@ -169,17 +212,29 @@ try {
             ]);
             $payload = CampaignStatsResponseCache::remember($cacheKey, static function () use (
                 $service,
+                $multiService,
+                $isMulti,
+                $campaignIds,
                 $campaignId,
                 $dateFrom,
                 $dateTo,
                 $userTimezone
             ) {
+                if ($isMulti && $multiService !== null) {
+                    return $multiService->getCampaignMeta($campaignIds, $dateFrom, $dateTo, $userTimezone);
+                }
+
                 return $service->getCampaignMeta($campaignId, $dateFrom, $dateTo, $userTimezone);
             });
             echo json_encode(['ok' => true, 'data' => $payload]);
             break;
 
         case 'token_values':
+            if ($isMulti) {
+                http_response_code(422);
+                echo json_encode(['ok' => false, 'error' => 'Token filters are not available for multi-campaign reports']);
+                break;
+            }
             $tokenParam = trim((string)($_GET['token_param'] ?? ''));
             if ($tokenParam === '') {
                 http_response_code(422);
@@ -236,6 +291,9 @@ try {
             if ($layout === 'flat') {
                 $parentPath = [];
             }
+            if ($isMulti) {
+                $metaDelivery = false;
+            }
 
             $cacheParts['dimensions'] = $dimensions;
             $cacheParts['parent_path'] = $parentPath;
@@ -249,6 +307,9 @@ try {
             $cacheKey = CampaignStatsResponseCache::makeKey($userId, 'breakdown', $cacheParts);
             $payload = CampaignStatsResponseCache::remember($cacheKey, static function () use (
                 $service,
+                $multiService,
+                $isMulti,
+                $campaignIds,
                 $campaignId,
                 $dateFrom,
                 $dateTo,
@@ -265,6 +326,9 @@ try {
             ) {
                 return ReportingConcurrencyGuard::run(static function () use (
                     $service,
+                    $multiService,
+                    $isMulti,
+                    $campaignIds,
                     $campaignId,
                     $dateFrom,
                     $dateTo,
@@ -279,6 +343,23 @@ try {
                     $metaDelivery,
                     $layout
                 ) {
+                    if ($isMulti && $multiService !== null) {
+                        return $multiService->getBreakdown(
+                            $campaignIds,
+                            $dateFrom,
+                            $dateTo,
+                            $userTimezone,
+                            $dimensions,
+                            $parentPath,
+                            $page,
+                            $perPage,
+                            $sort,
+                            $order,
+                            $filters,
+                            $layout
+                        );
+                    }
+
                     return $service->getBreakdown(
                         $campaignId,
                         $dateFrom,
@@ -300,6 +381,11 @@ try {
             break;
 
         case 'funnel':
+            if ($isMulti) {
+                http_response_code(422);
+                echo json_encode(['ok' => false, 'error' => 'Funnel report is only available for a single campaign']);
+                break;
+            }
             if (($campaignRow['flow_type'] ?? '') !== 'DeepFunnel') {
                 http_response_code(422);
                 echo json_encode(['ok' => false, 'error' => 'Funnel report is only available for Deep Funnel campaigns']);

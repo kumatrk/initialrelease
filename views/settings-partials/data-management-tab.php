@@ -25,6 +25,9 @@ switch ($postAction) {
     case 'delete_all_clicks':
         $dataPanel = 'delete-all';
         break;
+    case 'fix_cpm_history':
+        $dataPanel = 'fix-cpm';
+        break;
     case 'add_manual_conversions':
         $dataSection = 'conversions';
         $dataPanel = 'add-conversions';
@@ -34,6 +37,48 @@ switch ($postAction) {
         $dataSection = 'conversions';
         $dataPanel = 'delete-conversions';
         break;
+}
+
+// Deep-link from campaign editor: ?tab=data&dm_panel=fix-cpm&dm_campaign=123
+$dmGetPanel = trim((string) ($_GET['dm_panel'] ?? ''));
+$dmGetCampaignId = (int) ($_GET['dm_campaign'] ?? 0);
+if ($dataPanel === '' && $dmGetPanel !== '') {
+    $dataPanel = preg_replace('/[^a-z0-9\-]/', '', strtolower($dmGetPanel)) ?? '';
+}
+if ($dataPanel === 'fix-cpm') {
+    $dataSection = 'clicks';
+}
+
+$dmFixCpmCampaignId = $dmGetCampaignId > 0
+    ? $dmGetCampaignId
+    : (int) ($_POST['campaign_id'] ?? 0);
+$dmFixCpmDateTo = gmdate('Y-m-d');
+$dmFixCpmDateFrom = $dmFixCpmDateTo;
+if ($dmFixCpmCampaignId > 0 && isset($db) && $db instanceof mysqli) {
+    $firstStmt = $db->prepare('SELECT DATE(MIN(ts)) AS first_day FROM clicks WHERE campaign_id = ?');
+    if ($firstStmt) {
+        $firstStmt->bind_param('i', $dmFixCpmCampaignId);
+        $firstStmt->execute();
+        $firstRow = $firstStmt->get_result()->fetch_assoc();
+        $firstStmt->close();
+        $firstDay = (string) ($firstRow['first_day'] ?? '');
+        if ($firstDay !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $firstDay)) {
+            $dmFixCpmDateFrom = $firstDay;
+        }
+    }
+}
+$dmCpmAlreadyFixed = false;
+$dmCpmFixedAtLabel = '';
+$dmCpmFixedRangeLabel = '';
+if ($dmFixCpmCampaignId > 0 && isset($db) && $db instanceof mysqli) {
+    $dmCpmMarker = (new \SimpleKuma\Tracking\CampaignCpmCostFixer($db))->getFixMarker($dmFixCpmCampaignId);
+    $dmCpmAlreadyFixed = is_array($dmCpmMarker) && !empty($dmCpmMarker['fixed_at']);
+    if ($dmCpmAlreadyFixed) {
+        $dmCpmFixedAtLabel = (string) $dmCpmMarker['fixed_at'];
+        if (!empty($dmCpmMarker['fixed_from']) && !empty($dmCpmMarker['fixed_to'])) {
+            $dmCpmFixedRangeLabel = (string) $dmCpmMarker['fixed_from'] . ' → ' . (string) $dmCpmMarker['fixed_to'];
+        }
+    }
 }
 
 $deleteConvMode = ($postAction === 'delete_conversions_by_clickid') ? 'clickid' : 'campaign';
@@ -103,6 +148,14 @@ $convsOnList = !($dataSection === 'conversions' && $dataPanel !== '');
                             </span>
                             <span class="dm-action-cta">Delete by Parameter →</span>
                         </button>
+                        <button type="button" class="dm-action-card" data-dm-open="fix-cpm">
+                            <span class="dm-action-icon dm-action-icon--amber" aria-hidden="true">÷</span>
+                            <span class="dm-action-body">
+                                <strong>Fix CPM History</strong>
+                                <span>Divide stored click costs by 1000 for a campaign date range when older traffic was CPM but stored as full CPC rates. Updates daily/token summaries.</span>
+                            </span>
+                            <span class="dm-action-cta">Fix CPM history →</span>
+                        </button>
                         <button type="button" class="dm-action-card is-danger" data-dm-open="delete-all">
                             <span class="dm-action-icon dm-action-icon--red" aria-hidden="true">⚠️</span>
                             <span class="dm-action-body">
@@ -138,6 +191,76 @@ $convsOnList = !($dataSection === 'conversions' && $dataPanel !== '');
                                         onclick="return confirm('Delete ALL clicks for this campaign?\n\nThis cannot be undone.');">
                                     Delete Campaign Clicks
                                 </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+
+                <div class="dm-view<?= (!$clicksOnList && $dataPanel === 'fix-cpm') ? ' is-active' : '' ?>" data-dm-view="fix-cpm">
+                    <div class="dm-panel-card">
+                        <div class="dm-panel-toolbar">
+                            <button type="button" class="dm-back" data-dm-back aria-label="Back to actions">← Back</button>
+                        </div>
+                        <h4>Fix CPM History</h4>
+                        <p class="dm-panel-desc">
+                            Divides stored click costs by 1000 for the selected campaign and UTC date range, then updates daily/token summary costs.
+                            Use when older clicks were ingested as full CPC rates but the traffic was CPM. Changing Cost model on the campaign only affects new clicks.
+                            After a successful run the campaign is marked fixed so a second ÷1000 cannot happen by accident.
+                        </p>
+                        <?php if ($dmCpmAlreadyFixed): ?>
+                        <p class="dm-panel-desc" style="margin-top:0;">
+                            Already fixed on <?= htmlspecialchars($dmCpmFixedAtLabel) ?> UTC
+                            <?php if ($dmCpmFixedRangeLabel !== ''): ?>
+                                (range <?= htmlspecialchars($dmCpmFixedRangeLabel) ?>)
+                            <?php endif; ?>.
+                            A second run will divide costs by 1000 again — only override if you intentionally need that.
+                        </p>
+                        <?php endif; ?>
+                        <form method="post" id="dm-fix-cpm-form"
+                              onsubmit="return confirm('Divide stored costs by 1000 for this campaign and date range? This cannot be undone automatically.');">
+                            <?= \SimpleKuma\Auth\Csrf::field() ?>
+                            <input type="hidden" name="action" value="fix_cpm_history">
+                            <div class="dm-row" style="flex-wrap:wrap; align-items:flex-end;">
+                                <div class="dm-field">
+                                    <label for="dm-cpm-campaign">Select Campaign</label>
+                                    <select id="dm-cpm-campaign" name="campaign_id" required
+                                            onchange="(function(sel){ var u=new URL(window.location.href); u.searchParams.set('tab','data'); u.searchParams.set('dm_panel','fix-cpm'); u.searchParams.set('dm_campaign', sel.value); window.location.href=u.toString(); })(this)">
+                                        <option value="">Choose a campaign...</option>
+                                        <?php foreach ($allCampaignsForData as $camp): ?>
+                                            <option value="<?= (int)$camp['id'] ?>"<?= $dmFixCpmCampaignId === (int)$camp['id'] ? ' selected' : '' ?>>
+                                                <?= htmlspecialchars($camp['name']) ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <div class="dm-field">
+                                    <label for="dm-cpm-from">From (UTC)</label>
+                                    <input id="dm-cpm-from" type="date" name="date_from" required
+                                           value="<?= htmlspecialchars($dmFixCpmDateFrom) ?>"
+                                           <?= ($dmCpmAlreadyFixed) ? 'disabled' : '' ?>>
+                                </div>
+                                <div class="dm-field">
+                                    <label for="dm-cpm-to">To (UTC)</label>
+                                    <input id="dm-cpm-to" type="date" name="date_to" required
+                                           value="<?= htmlspecialchars($dmFixCpmDateTo) ?>"
+                                           <?= ($dmCpmAlreadyFixed) ? 'disabled' : '' ?>>
+                                </div>
+                            </div>
+                            <div class="dm-row" style="margin-top:12px; flex-wrap:wrap; align-items:center;">
+                                <label style="display:flex; gap:8px; align-items:flex-start; font-size:13px;">
+                                    <input type="checkbox" name="confirm_cpm_fix" value="1" required
+                                           <?= $dmCpmAlreadyFixed ? 'disabled' : '' ?>>
+                                    <span>I understand costs in this range will be divided by 1000</span>
+                                </label>
+                                <?php if ($dmCpmAlreadyFixed): ?>
+                                <label style="display:flex; gap:8px; align-items:flex-start; font-size:13px; width:100%; margin-top:8px;">
+                                    <input type="checkbox" name="allow_cpm_fix_rerun" id="dm_allow_cpm_fix_rerun" value="1"
+                                           onchange="(function(cb){ var f=document.getElementById('dm-fix-cpm-form'); if(!f) return; ['date_from','date_to','confirm_cpm_fix'].forEach(function(n){ var el=f.elements.namedItem(n); if(el) el.disabled=!cb.checked; }); var btn=document.getElementById('dm_cpm_fix_submit'); if(btn) btn.disabled=!cb.checked; })(this)">
+                                    <span>Allow run again (I understand this will ÷1000 a second time)</span>
+                                </label>
+                                <?php endif; ?>
+                                <button type="submit" class="btn btn-primary" id="dm_cpm_fix_submit"
+                                        <?= $dmCpmAlreadyFixed ? 'disabled' : '' ?>>Fix CPM history</button>
                             </div>
                         </form>
                     </div>

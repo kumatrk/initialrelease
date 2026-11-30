@@ -355,12 +355,12 @@ class LPRotator
             $tokenValue = trim((string)$tokenValue);
             $operator = $rule['operator'] ?? '';
 
-            // Missing URL params must still be evaluated for not_equals (e.g. hidden absent => redirect)
-            if ($tokenValue === '' && $operator !== 'not_equals') {
+            // Missing URL params must still be evaluated for not_equals / not_in_list
+            if ($tokenValue === '' && !RedirectRuleOperators::evaluateEmptyToken($operator)) {
                 continue;
             }
 
-            $ruleValue = $rule['value'] ?? '';
+            $ruleValue = (string) ($rule['value'] ?? '');
             $caseSensitive = !empty($rule['case_sensitive']);
 
             if (!$caseSensitive) {
@@ -368,24 +368,7 @@ class LPRotator
                 $ruleValue = mb_strtolower($ruleValue);
             }
 
-            $matches = false;
-            switch ($operator) {
-                case 'equals':
-                    $matches = ($tokenValue === $ruleValue);
-                    break;
-                case 'not_equals':
-                    $matches = ($tokenValue !== $ruleValue);
-                    break;
-                case 'contains':
-                    $matches = (strpos($tokenValue, $ruleValue) !== false);
-                    break;
-                case 'starts_with':
-                    $matches = (strpos($tokenValue, $ruleValue) === 0);
-                    break;
-                case 'ends_with':
-                    $matches = (substr($tokenValue, -strlen($ruleValue)) === $ruleValue);
-                    break;
-            }
+            $matches = RedirectRuleOperators::matches($operator, $tokenValue, $ruleValue);
 
             if ($matches && !empty($rule['redirect_url'])) {
                 return $rule['redirect_url'];
