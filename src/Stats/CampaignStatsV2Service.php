@@ -103,8 +103,8 @@ class CampaignStatsV2Service
                     }
                 }
 
-                // Single non-UTC day: no full UTC summary days to blend. Covering-index
-                // COUNT(*) stays timezone-accurate and avoids fat-row timeouts at 100k+.
+                // Single non-UTC day: no full UTC summary days to blend. Campaign-scoped
+                // lean COUNT(*) stays timezone-accurate (idx_campaign_ts — not shared cover).
                 if (!$filters->requiresScopedCost() && !$filters->hasTokenFilter()) {
                     $lean = $this->queryLeanSummaryTotals(
                         $campaignId,
@@ -2187,21 +2187,11 @@ class CampaignStatsV2Service
         string $timezoneOffset = '+00:00'
     ): ?array {
         [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
-        // Unscoped KPI stays on cover. Offer/landing parents prefer the composite that includes
-        // that column — cover omits offer_id and would force fat lookups under the nest filter.
+        // Single-campaign: idx_campaign_ts (or offer composite under nest). Never force the
+        // shared ts cover — it walks every campaign in the date window.
         $force = $parentPath !== []
             ? $this->leanBreakdownForceIndex('offer', $parentPath)
-            : '';
-        if ($force === '') {
-            $idx = $this->db->query(
-                "SELECT 1 FROM information_schema.STATISTICS
-                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-                   AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-            );
-            if ($idx && $idx->num_rows > 0) {
-                $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
-            }
-        }
+            : ClicksIndexHints::singleCampaignRangeForce($this->db);
         $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', []);
 
@@ -2295,14 +2285,9 @@ class CampaignStatsV2Service
         $groupExpr = $parts['expr'];
         $labelExpr = $parts['label_expr'];
         $force = $this->leanBreakdownForceIndex($groupBy, $parentPath);
-        $includedSql = '';
-        // exclude_from_stats is missing from most dimension indexes; adding it forces
-        // fat-row lookups (~13s / 50k). Only apply when the window actually has exclusions.
-        if (StatsExclusionFlag::columnExists($this->db, 'clicks')
-            && $this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)
-        ) {
-            $includedSql = ' AND cl.exclude_from_stats = 0';
-        }
+        // Cover leads with exclude_from_stats — always equality-filter when forcing it.
+        // Other indexes omit that column; only add it when the window has exclusions.
+        $includedSql = $this->leanIncludedExclusionSql($force, $campaignId, $utcFrom, $utcTo);
 
         $selectLabel = $labelExpr !== null ? ", {$labelExpr} AS group_label" : ', NULL AS group_label';
         $joinOffer = ($groupBy === 'offer') ? 'LEFT JOIN offers o ON o.id = cl.offer_id' : '';
@@ -2310,8 +2295,8 @@ class CampaignStatsV2Service
         $groupBySql = $groupExpr . ($labelExpr !== null ? ", {$labelExpr}" : '');
 
         [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
-        // Do not let clickFilterSql inject exclude_from_stats — that predicate is applied
-        // via $includedSql only when exclusions exist (keeps adset/region index-only).
+        // Do not let clickFilterSql inject exclude_from_stats — leanIncludedExclusionSql
+        // owns that predicate (cover always; other indexes only when exclusions exist).
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $filterKeys, false);
 
         $dim = CampaignStatsExpressions::unwrapDimensionKey($groupBy);
@@ -2484,19 +2469,13 @@ class CampaignStatsV2Service
         array $filterKeys
     ): array {
         $timezoneOffset = CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom);
-        $includedSql = '';
-        if (StatsExclusionFlag::columnExists($this->db, 'clicks')
-            && $this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)
-        ) {
-            $includedSql = ' AND cl.exclude_from_stats = 0';
-        }
-
         $selectParts = [];
         $groupParts = [];
         $joinOffer = false;
         $joinLp = false;
         // Multi-dim flat often mixes token JSON + joins; skip FORCE INDEX (optimizer picks).
         $force = '';
+        $includedSql = $this->leanIncludedExclusionSql($force, $campaignId, $utcFrom, $utcTo);
         foreach ($dimensions as $dim) {
             if ($dim === 'offer') {
                 $joinOffer = true;
@@ -2662,15 +2641,7 @@ class CampaignStatsV2Service
         if (array_key_exists($key, $memo)) {
             return $memo[$key];
         }
-        $force = '';
-        $idx = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idx && $idx->num_rows > 0) {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
-        }
+        $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
         $stmt = $this->db->prepare(
             "SELECT 1 FROM clicks cl{$force}
              WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ? AND cl.exclude_from_stats = 1
@@ -2688,6 +2659,29 @@ class CampaignStatsV2Service
         $memo[$key] = $has;
 
         return $has;
+    }
+
+    /**
+     * Exclusion predicate for lean breakdown queries.
+     * Cover index is (exclude_from_stats, ts, …) — without the equality MariaDB full-scans
+     * the index (every campaign in range). Dimension indexes omit the column; only add it
+     * when exclusions exist so those paths stay index-only.
+     */
+    private function leanIncludedExclusionSql(
+        string $forceIndex,
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo
+    ): string {
+        if (!StatsExclusionFlag::columnExists($this->db, 'clicks')) {
+            return '';
+        }
+        $usingCover = str_contains($forceIndex, 'idx_clicks_ts_stats_cover');
+        if ($usingCover || $this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)) {
+            return ' AND cl.exclude_from_stats = 0';
+        }
+
+        return '';
     }
 
     /**
@@ -2711,43 +2705,42 @@ class CampaignStatsV2Service
                 }
             }
             if ($hasOfferParent) {
-                $index = 'idx_clicks_campaign_ts_offer';
+                $index = ClicksIndexHints::CAMPAIGN_TS_OFFER;
             } elseif ($hasLandingParent) {
-                $index = 'idx_clicks_landing_page_ts';
+                // Landing parent filter: campaign_ts keeps the scan on one campaign
+                // (landing_page_ts is landing-leading and can walk other campaigns).
+                $index = ClicksIndexHints::CAMPAIGN_TS;
             }
         }
 
         if ($index === null) {
             $dim = CampaignStatsExpressions::unwrapDimensionKey($groupBy);
             $index = match ($dim) {
-                // Cover index is for count/cost aggregates whose columns it includes.
-                'landing', 'offer', 'date', 'hour', 'week', 'day_of_week' => 'idx_clicks_ts_stats_cover',
+                // Offer L0: campaign+ts+offer composite when present.
+                'offer' => ClicksIndexHints::CAMPAIGN_TS_OFFER,
                 'adset_name' => 'idx_clicks_campaign_ts_adset_name_value',
                 'ad_name' => 'idx_clicks_campaign_ts_ad_name_value',
-                // Built-in click columns are not in the ts-leading cover or the
-                // region-leading geo index. Forcing those scanned every campaign
-                // in the window. (campaign_id, ts) keeps the read on one campaign.
+                // Time dims, landing, geo/device, and token fallbacks (zone/creative when
+                // pre-agg misses): never force the shared ts cover — it walks every
+                // campaign in the date window (Hour L0 30–60s class of bug).
+                'landing', 'date', 'hour', 'week', 'day_of_week',
                 'browser', 'browser_version', 'os', 'os_version', 'device', 'device_brand', 'device_model',
-                'language', 'isp', 'connection_type', 'country', 'region', 'city', 'ip' => 'idx_campaign_ts',
-                default => 'idx_clicks_ts_stats_cover',
+                'language', 'isp', 'connection_type', 'country', 'region', 'city', 'ip' => ClicksIndexHints::CAMPAIGN_TS,
+                default => ClicksIndexHints::CAMPAIGN_TS,
             };
         }
 
-        $check = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = '" . $this->db->real_escape_string($index) . "' LIMIT 1"
-        );
-        if ($check && $check->num_rows > 0) {
-            return ' FORCE INDEX (' . $index . ')';
+        $force = ClicksIndexHints::forceIndex($this->db, $index);
+        if ($force !== '') {
+            return $force;
         }
 
         // Nest preferred index missing — fall back to dim-based choice (empty parentPath).
-        if ($parentPath !== [] && in_array($index, ['idx_clicks_campaign_ts_offer', 'idx_clicks_landing_page_ts'], true)) {
+        if ($parentPath !== [] && $index === ClicksIndexHints::CAMPAIGN_TS_OFFER) {
             return $this->leanBreakdownForceIndex($groupBy, []);
         }
 
-        return '';
+        return ClicksIndexHints::singleCampaignRangeForce($this->db);
     }
 
     /**
@@ -3067,15 +3060,8 @@ class CampaignStatsV2Service
             $useUtcHour = true;
         }
 
-        $force = '';
-        $idxCheck = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idxCheck && $idxCheck->num_rows > 0) {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
-        }
+        // Single-campaign hourly: campaign_ts, not shared cover (cover walks all campaigns).
+        $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
 
         if ($useUtcHour) {
             $hourExpr = 'HOUR(cl.ts)';
@@ -3098,13 +3084,6 @@ class CampaignStatsV2Service
             GROUP BY hour
             ORDER BY hour ASC
         ";
-        // Bind order: optional midnight, then WHERE campaign/from/to — but hourExpr ? comes first when present.
-        if ($useUtcHour) {
-            // WHERE uses campaign, from, to — hourExpr has no bind. Fix: campaign is first in WHERE but types iss means i,s,s for campaign,from,to. hourExpr has no ?.
-            // SQL has WHERE cl.campaign_id = ? — params order matches.
-        } else {
-            // SELECT has ? for midnight first, then WHERE three binds.
-        }
         $stmt = $this->db->prepare($sql);
         if ($stmt === false) {
             return $this->formatHourlyChartPayload($byHour);
@@ -3122,16 +3101,6 @@ class CampaignStatsV2Service
             $byHour[$hour]['cost'] = (float) ($row['manual_cost'] ?? 0);
         }
         $stmt->close();
-
-        $force = '';
-        $idx = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idx && $idx->num_rows > 0) {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
-        }
         if ($useUtcHour) {
             $convHourExpr = 'HOUR(cl.ts)';
             $convTypes = 'iss';
@@ -3446,15 +3415,8 @@ class CampaignStatsV2Service
             $dayExpr = 'CASE ' . implode(' ', $parts) . ' END';
         }
 
-        $force = '';
-        $idxCheck = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idxCheck && $idxCheck->num_rows > 0) {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
-        }
+        // Single-campaign daily chart: campaign_ts, not shared cover.
+        $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
 
         $sql = "
             SELECT {$dayExpr} AS day,
@@ -3491,16 +3453,6 @@ class CampaignStatsV2Service
                 $datasets['cost'][] = (float) ($row['manual_cost'] ?? 0);
             }
             $stmt->close();
-        }
-
-        $force = '';
-        $idx = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idx && $idx->num_rows > 0) {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
         }
         $convSql = "
             SELECT {$dayExpr} AS day,

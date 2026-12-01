@@ -98,8 +98,13 @@ final class VisitorLogQueryService
         }
 
         $useExclude = false;
-        if ($excludeFb && StatsExclusionFlag::columnExists($this->db)) {
-            $useExclude = $this->rangeHasExcludedClicks($utcFrom, $utcTo, $campaignId);
+        $hasExcludeCol = StatsExclusionFlag::columnExists($this->db);
+        if ($excludeFb && $hasExcludeCol) {
+            // Single-campaign: only add exclude when the window has bots (keeps campaign_ts lean).
+            // Account-wide + cover: always equality-filter exclude — omit → full index scan.
+            $useExclude = $campaignId > 0
+                ? $this->rangeHasExcludedClicks($utcFrom, $utcTo, $campaignId)
+                : true;
             if ($useExclude) {
                 $where[] = 'cl.exclude_from_stats = 0';
             }
@@ -116,11 +121,15 @@ final class VisitorLogQueryService
             // ignore if migration not applied
         }
 
-        // Cover starts with exclude_from_stats, then ts, then lp_click — usable for
-        // Last-month COUNT/page. idx_clicks_ts + lp_click (or exclude) forces fat row lookups.
-        $force = $this->indexExists('idx_clicks_ts_stats_cover')
-            ? ' FORCE INDEX (idx_clicks_ts_stats_cover)'
-            : ($this->indexExists('idx_clicks_ts') ? ' FORCE INDEX (idx_clicks_ts)' : '');
+        // One campaign → campaign_ts. Account-wide → shared cover (with exclude equality above).
+        if ($campaignId > 0) {
+            $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
+        } else {
+            $force = ClicksIndexHints::multiCampaignCoverForce($this->db);
+            if ($force === '') {
+                $force = ClicksIndexHints::forceIndex($this->db, 'idx_clicks_ts');
+            }
+        }
 
         return [
             'sql' => implode(' AND ', $where),
@@ -315,9 +324,9 @@ final class VisitorLogQueryService
 
     private function rangeHasExcludedClicks(string $utcFrom, string $utcTo, int $campaignId): bool
     {
-        $force = $this->indexExists('idx_clicks_ts_stats_cover')
-            ? ' FORCE INDEX (idx_clicks_ts_stats_cover)'
-            : '';
+        $force = $campaignId > 0
+            ? ClicksIndexHints::singleCampaignRangeForce($this->db)
+            : ClicksIndexHints::multiCampaignCoverForce($this->db);
         $sql = "SELECT 1 FROM clicks cl{$force}
                 WHERE cl.exclude_from_stats = 1 AND cl.ts >= ? AND cl.ts <= ?";
         $types = 'ss';

@@ -673,15 +673,7 @@ final class DashboardStatsService
             $convTypes .= str_repeat('s', count($allowedStatuses));
             $convParams = array_merge($convParams, $allowedStatuses);
         }
-        $force = '';
-        $idx = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idx && $idx->num_rows > 0) {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
-        }
+        $force = ClicksIndexHints::multiCampaignCoverForce($this->db);
         $convWhere = \SimpleKuma\Tracking\ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
         $convSql = "
             SELECT COUNT(*) AS conversions,

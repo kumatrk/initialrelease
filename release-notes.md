@@ -4,6 +4,18 @@
 
 ---
 
+# Simple Kuma Tracker Version 1.1.5.41
+
+## Changes in 1.1.5.41
+
+### Campaign Stats Hour (and lean single-campaign paths) speed
+- Breakdown **By hour** no longer forces the shared `idx_clicks_ts_stats_cover` index on single-campaign reports. That index ranges every campaign in the date window, so busy accounts could sit on Loading for 30–60s even with few clicks and only 24 hour rows
+- Same fix for Chart hourly/daily lean paths, lean KPI summary fallback, Offer/Landing lean when pre-agg misses, token fallbacks, Visitor Log (one campaign), Email opt-in raw (one campaign), and summary-reliability probes
+- Zone / Creative / Ad Name stay on **token daily** pre-agg when available (unchanged). Hour has no campaign-hour summary table, so it correctly uses campaign-scoped `idx_campaign_ts`
+- **No migration.** Query plan / FORCE INDEX hints only — existing installs keep all data; if `idx_campaign_ts` were missing the hint is skipped and MySQL still returns correct numbers
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.40
 
 ## Changes in 1.1.5.40

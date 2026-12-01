@@ -393,15 +393,9 @@ final class CampaignListStatsService
 
         $convTypes = 'ss' . $idTypes;
         $convParams = array_merge([$utcFrom, $utcTo], $campaignIds);
-        $force = '';
-        $idx = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idx && $idx->num_rows > 0 && $clicksTable === 'clicks') {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
-        }
+        $force = $clicksTable === 'clicks'
+            ? ClicksIndexHints::multiCampaignCoverForce($this->db)
+            : '';
         $convSql = "
             SELECT
                 cl.campaign_id,

@@ -82,7 +82,7 @@ final class CampaignStatsPreAggregateReader
 
     /**
      * Pre-agg breakdowns for date/week/offer/landing (daily summary), token dims (token daily),
-     * and hour↔token nests (token hourly). Unfiltered Hour L0 stays on lean cover in V2.
+     * and hour↔token nests (token hourly). Unfiltered Hour L0 stays on lean idx_campaign_ts in V2.
      *
      * @param list<array{dimension: string, value: string}> $parentPath
      */
@@ -119,7 +119,7 @@ final class CampaignStatsPreAggregateReader
             return $parentPath === [] && $this->dailySummaryTableExists();
         }
         if ($groupBy === 'hour') {
-            // Unfiltered hour uses lean cover; offer/landing×hour fall through to raw.
+            // Unfiltered hour uses lean idx_campaign_ts; offer/landing×hour fall through to raw.
             return false;
         }
         // Built-in geo/device columns are not in daily summary — keep raw path

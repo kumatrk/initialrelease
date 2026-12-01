@@ -116,13 +116,14 @@ final class EmailOptinStatsService
             $campFilter = ' AND cl.campaign_id = ?';
         }
 
-        $force = $this->coverForce();
+        $force = $this->rangeForce($campaignId);
+        $excludeSql = $this->coverExcludeSql($force);
         $visitorsSql = "SELECT cl.campaign_id, cp.name,
                                COUNT(*) AS visitors,
                                COALESCE(SUM(cl.cost), 0) AS cost
                         FROM clicks cl{$force}
                         INNER JOIN campaigns cp ON cp.id = cl.campaign_id
-                        WHERE cl.ts >= ? AND cl.ts <= ?{$campFilter}
+                        WHERE cl.ts >= ? AND cl.ts <= ?{$campFilter}{$excludeSql}
                         GROUP BY cl.campaign_id, cp.name";
 
         $clickJoin = $this->indexExists('idx_clicks_click_id_cover_stats')
@@ -232,7 +233,8 @@ final class EmailOptinStatsService
     private function daysFromRaw(?int $campaignId, string $utcFrom, string $utcTo): array
     {
         $optInList = ConversionOptInClassifier::sqlInList();
-        $force = $this->coverForce();
+        $force = $this->rangeForce($campaignId);
+        $excludeSql = $this->coverExcludeSql($force);
         $camp = '';
         $types = 'ss';
         $params = [$utcFrom, $utcTo];
@@ -246,7 +248,7 @@ final class EmailOptinStatsService
         $stmt = $this->db->prepare(
             "SELECT DATE(cl.ts) AS day, COUNT(*) AS visitors
              FROM clicks cl{$force}
-             WHERE cl.ts >= ? AND cl.ts <= ?{$camp}
+             WHERE cl.ts >= ? AND cl.ts <= ?{$camp}{$excludeSql}
              GROUP BY DATE(cl.ts)
              ORDER BY day"
         );
@@ -377,32 +379,29 @@ final class EmailOptinStatsService
         ];
     }
 
-    private function coverForce(): string
+    private function rangeForce(?int $campaignId): string
     {
-        return $this->indexExists('idx_clicks_ts_stats_cover')
-            ? ' FORCE INDEX (idx_clicks_ts_stats_cover)'
+        if ($campaignId !== null && $campaignId > 0) {
+            return ClicksIndexHints::singleCampaignRangeForce($this->db);
+        }
+
+        return ClicksIndexHints::multiCampaignCoverForce($this->db);
+    }
+
+    /** Shared cover leads with exclude_from_stats — equality required or MariaDB full-scans. */
+    private function coverExcludeSql(string $force): string
+    {
+        if (!str_contains($force, ClicksIndexHints::TS_STATS_COVER)) {
+            return '';
+        }
+
+        return StatsExclusionFlag::columnExists($this->db)
+            ? ' AND cl.exclude_from_stats = 0'
             : '';
     }
 
     private function indexExists(string $name): bool
     {
-        static $cache = [];
-        if (array_key_exists($name, $cache)) {
-            return $cache[$name];
-        }
-        $stmt = $this->db->prepare(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks' AND INDEX_NAME = ?
-             LIMIT 1"
-        );
-        if ($stmt === false) {
-            return $cache[$name] = false;
-        }
-        $stmt->bind_param('s', $name);
-        $stmt->execute();
-        $cache[$name] = (bool) $stmt->get_result()->fetch_row();
-        $stmt->close();
-
-        return $cache[$name];
+        return ClicksIndexHints::indexExists($this->db, $name);
     }
 }

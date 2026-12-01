@@ -500,9 +500,13 @@ class CampaignStatsExpressions
 
         if ($groupBy === 'hour') {
             $offset = self::sanitizeTimezoneOffset($timezoneOffset ?? '+00:00');
+            // UTC/offset-zero: HOUR(ts) matches chart hourly and skips CONVERT_TZ.
+            $expr = ($offset === '+00:00')
+                ? 'HOUR(cl.ts)'
+                : "HOUR(CONVERT_TZ(cl.ts, '+00:00', '{$offset}'))";
 
             return [
-                'expr' => "HOUR(CONVERT_TZ(cl.ts, '+00:00', '{$offset}'))",
+                'expr' => $expr,
                 'label_expr' => null,
             ];
         }

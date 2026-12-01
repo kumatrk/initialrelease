@@ -510,15 +510,9 @@ final class CampaignStatsMultiService
         CampaignStatsQueryFilters $filters
     ): array {
         $placeholders = implode(',', array_fill(0, count($campaignIds), '?'));
-        $force = '';
-        $idx = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idx && $idx->num_rows > 0) {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
-        }
+        $force = count($campaignIds) === 1
+            ? ClicksIndexHints::singleCampaignRangeForce($this->db)
+            : ClicksIndexHints::multiCampaignCoverForce($this->db);
         $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', []);
         $included = $hasExclusionFlag ? ' AND cl.exclude_from_stats = 0' : '';
@@ -835,19 +829,17 @@ final class CampaignStatsMultiService
         CampaignStatsQueryFilters $filters
     ): ?array {
         $placeholders = implode(',', array_fill(0, count($campaignIds), '?'));
-        $force = '';
-        $idx = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idx && $idx->num_rows > 0) {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
-        }
+        $force = count($campaignIds) === 1
+            ? ClicksIndexHints::singleCampaignRangeForce($this->db)
+            : ClicksIndexHints::multiCampaignCoverForce($this->db);
         $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', []);
+        // Single-campaign: CASE WHEN on campaign_ts keeps bot_clicks. Multi + cover: put
+        // exclude in WHERE so the leading column can range (CASE-only → full index scan).
+        $useCoverWhere = $hasExclusionFlag && str_contains($force, ClicksIndexHints::TS_STATS_COVER);
+        $excludeWhere = $useCoverWhere ? ' AND cl.exclude_from_stats = 0' : '';
 
-        if ($hasExclusionFlag) {
+        if ($hasExclusionFlag && !$useCoverWhere) {
             $sql = "
                 SELECT SUM(CASE WHEN cl.exclude_from_stats = 0 THEN 1 ELSE 0 END) AS visitors,
                        SUM(CASE WHEN cl.exclude_from_stats = 0 AND cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
@@ -856,6 +848,16 @@ final class CampaignStatsMultiService
                        COALESCE(SUM(CASE WHEN cl.exclude_from_stats = 0 THEN cl.cost ELSE 0 END), 0) AS manual_cost
                 FROM clicks cl{$force}
                 WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$filterSql}
+            ";
+        } elseif ($hasExclusionFlag) {
+            $sql = "
+                SELECT COUNT(*) AS visitors,
+                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
+                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN 1 ELSE 0 END) AS direct_clicks,
+                       0 AS bot_clicks,
+                       COALESCE(SUM(cl.cost), 0) AS manual_cost
+                FROM clicks cl{$force}
+                WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$excludeWhere}{$filterSql}
             ";
         } else {
             $sql = "
@@ -1028,15 +1030,10 @@ final class CampaignStatsMultiService
             $useUtcHour = true;
         }
 
-        $force = '';
-        $idxCheck = $this->db->query(
-            "SELECT 1 FROM information_schema.STATISTICS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clicks'
-               AND INDEX_NAME = 'idx_clicks_ts_stats_cover' LIMIT 1"
-        );
-        if ($idxCheck && $idxCheck->num_rows > 0) {
-            $force = ' FORCE INDEX (idx_clicks_ts_stats_cover)';
-        }
+        // One campaign → campaign_ts; many → cover (with exclude equality above).
+        $force = count($campaignIds) === 1
+            ? ClicksIndexHints::singleCampaignRangeForce($this->db)
+            : ClicksIndexHints::multiCampaignCoverForce($this->db);
 
         if ($useUtcHour) {
             $hourExpr = 'HOUR(cl.ts)';
