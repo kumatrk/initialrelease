@@ -65,6 +65,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // and Postback URLs for inbound S2S from affiliate networks.
             'postback_template' => '',
             'notes' => $_POST['notes'] ?? '',
+            'url_suffix' => trim((string)($_POST['url_suffix'] ?? '')) !== '' ? trim((string)$_POST['url_suffix']) : null,
         ];
 
         $errors = $network->validate($data);
@@ -255,6 +256,19 @@ $db->close();
                     <input type="text" name="name" value="<?= htmlspecialchars($editNetwork['name'] ?? '') ?>" required
                            placeholder="e.g., ClickBank, MaxBounty, CJ Affiliate"
                            style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px;">
+                </div>
+
+                <div style="margin-bottom: 24px;">
+                    <label style="display: block; font-weight: 600; margin-bottom: 8px;">
+                        Default Offer URL Suffix <span style="color: #666; font-weight: 400;">(optional)</span>
+                    </label>
+                    <input type="text" name="url_suffix" value="<?= htmlspecialchars($editNetwork['url_suffix'] ?? '') ?>"
+                           placeholder="&subid={click_id}"
+                           style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px; font-family: monospace; font-size: 13px;">
+                    <div style="font-size: 12px; color: #666; margin-top: 4px;">Auto-appended to every Offer URL from this network at click time. Set it once — no more manual suffix per offer. Supports <code>{click_id}</code> and other <code>{tokens}</code>.</div>
+                    <?php if (isset($errors['url_suffix'])): ?>
+                        <div style="color: #d32f2f; font-size: 14px; margin-top: 4px;"><?= htmlspecialchars($errors['url_suffix']) ?></div>
+                    <?php endif; ?>
                 </div>
 
                 <div style="margin-bottom: 24px;">

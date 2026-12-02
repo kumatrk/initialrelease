@@ -63,13 +63,33 @@ class Offer
         return $offer ?: null;
     }
 
+    private function offersTableHasUrlSuffix(): bool
+    {
+        static $cached = null;
+        if ($cached !== null) {
+            return $cached;
+        }
+        $result = $this->db->query("SHOW COLUMNS FROM offers LIKE 'url_suffix'");
+        $cached = $result !== false && $result->num_rows > 0;
+        return $cached;
+    }
+
     public function create(array $data): int
     {
-        $stmt = $this->db->prepare(
-            "INSERT INTO offers 
-            (name, url, payout_type, payout_value, network_id, notes, is_24_7, schedule_days, schedule_start_time, schedule_end_time, schedule_timezone, cap_enabled, cap_limit, cap_period, cap_timezone, created_at) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())"
-        );
+        $urlSuffix = \SimpleKuma\Tracking\OfferUrlSuffix::normalize($data['url_suffix'] ?? null);
+        if ($this->offersTableHasUrlSuffix()) {
+            $stmt = $this->db->prepare(
+                "INSERT INTO offers
+                (name, url, payout_type, payout_value, network_id, notes, url_suffix, is_24_7, schedule_days, schedule_start_time, schedule_end_time, schedule_timezone, cap_enabled, cap_limit, cap_period, cap_timezone, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())"
+            );
+        } else {
+            $stmt = $this->db->prepare(
+                "INSERT INTO offers
+                (name, url, payout_type, payout_value, network_id, notes, is_24_7, schedule_days, schedule_start_time, schedule_end_time, schedule_timezone, cap_enabled, cap_limit, cap_period, cap_timezone, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())"
+            );
+        }
 
         $networkId = !empty($data['network_id']) ? (int)$data['network_id'] : null;
         $is247 = isset($data['is_24_7']) ? (int)$data['is_24_7'] : 1;
@@ -82,24 +102,46 @@ class Offer
         $capPeriod = !empty($data['cap_period']) ? $data['cap_period'] : null;
         $capTimezone = !empty($data['cap_timezone']) ? $data['cap_timezone'] : 'UTC';
 
-        $stmt->bind_param(
-            'sssdisissssiiss',
-            $data['name'],
-            $data['url'],
-            $data['payout_type'],
-            $data['payout_value'],
-            $networkId,
-            $data['notes'],
-            $is247,
-            $scheduleDays,
-            $scheduleStartTime,
-            $scheduleEndTime,
-            $scheduleTimezone,
-            $capEnabled,
-            $capLimit,
-            $capPeriod,
-            $capTimezone
-        );
+        if ($this->offersTableHasUrlSuffix()) {
+            $stmt->bind_param(
+                'sssdississssiiss',
+                $data['name'],
+                $data['url'],
+                $data['payout_type'],
+                $data['payout_value'],
+                $networkId,
+                $data['notes'],
+                $urlSuffix,
+                $is247,
+                $scheduleDays,
+                $scheduleStartTime,
+                $scheduleEndTime,
+                $scheduleTimezone,
+                $capEnabled,
+                $capLimit,
+                $capPeriod,
+                $capTimezone
+            );
+        } else {
+            $stmt->bind_param(
+                'sssdisissssiiss',
+                $data['name'],
+                $data['url'],
+                $data['payout_type'],
+                $data['payout_value'],
+                $networkId,
+                $data['notes'],
+                $is247,
+                $scheduleDays,
+                $scheduleStartTime,
+                $scheduleEndTime,
+                $scheduleTimezone,
+                $capEnabled,
+                $capLimit,
+                $capPeriod,
+                $capTimezone
+            );
+        }
 
         $stmt->execute();
         $newId = (int)$stmt->insert_id;
@@ -112,14 +154,26 @@ class Offer
 
     public function update(int $id, array $data): bool
     {
-        $stmt = $this->db->prepare(
-            "UPDATE offers 
-            SET name = ?, url = ?, payout_type = ?, payout_value = ?, 
-                network_id = ?, notes = ?, is_24_7 = ?, schedule_days = ?, 
-                schedule_start_time = ?, schedule_end_time = ?, schedule_timezone = ?, 
-                cap_enabled = ?, cap_limit = ?, cap_period = ?, cap_timezone = ?, updated_at = NOW()
-            WHERE id = ?"
-        );
+        $urlSuffix = \SimpleKuma\Tracking\OfferUrlSuffix::normalize($data['url_suffix'] ?? null);
+        if ($this->offersTableHasUrlSuffix()) {
+            $stmt = $this->db->prepare(
+                "UPDATE offers
+                SET name = ?, url = ?, payout_type = ?, payout_value = ?,
+                    network_id = ?, notes = ?, url_suffix = ?, is_24_7 = ?, schedule_days = ?,
+                    schedule_start_time = ?, schedule_end_time = ?, schedule_timezone = ?,
+                    cap_enabled = ?, cap_limit = ?, cap_period = ?, cap_timezone = ?, updated_at = NOW()
+                WHERE id = ?"
+            );
+        } else {
+            $stmt = $this->db->prepare(
+                "UPDATE offers
+                SET name = ?, url = ?, payout_type = ?, payout_value = ?,
+                    network_id = ?, notes = ?, is_24_7 = ?, schedule_days = ?,
+                    schedule_start_time = ?, schedule_end_time = ?, schedule_timezone = ?,
+                    cap_enabled = ?, cap_limit = ?, cap_period = ?, cap_timezone = ?, updated_at = NOW()
+                WHERE id = ?"
+            );
+        }
 
         $networkId = !empty($data['network_id']) ? (int)$data['network_id'] : null;
         $is247 = isset($data['is_24_7']) ? (int)$data['is_24_7'] : 1;
@@ -132,25 +186,48 @@ class Offer
         $capPeriod = !empty($data['cap_period']) ? $data['cap_period'] : null;
         $capTimezone = !empty($data['cap_timezone']) ? $data['cap_timezone'] : 'UTC';
 
-        $stmt->bind_param(
-            'sssdisissssiissi',
-            $data['name'],
-            $data['url'],
-            $data['payout_type'],
-            $data['payout_value'],
-            $networkId,
-            $data['notes'],
-            $is247,
-            $scheduleDays,
-            $scheduleStartTime,
-            $scheduleEndTime,
-            $scheduleTimezone,
-            $capEnabled,
-            $capLimit,
-            $capPeriod,
-            $capTimezone,
-            $id
-        );
+        if ($this->offersTableHasUrlSuffix()) {
+            $stmt->bind_param(
+                'sssdississssiissi',
+                $data['name'],
+                $data['url'],
+                $data['payout_type'],
+                $data['payout_value'],
+                $networkId,
+                $data['notes'],
+                $urlSuffix,
+                $is247,
+                $scheduleDays,
+                $scheduleStartTime,
+                $scheduleEndTime,
+                $scheduleTimezone,
+                $capEnabled,
+                $capLimit,
+                $capPeriod,
+                $capTimezone,
+                $id
+            );
+        } else {
+            $stmt->bind_param(
+                'sssdisissssiissi',
+                $data['name'],
+                $data['url'],
+                $data['payout_type'],
+                $data['payout_value'],
+                $networkId,
+                $data['notes'],
+                $is247,
+                $scheduleDays,
+                $scheduleStartTime,
+                $scheduleEndTime,
+                $scheduleTimezone,
+                $capEnabled,
+                $capLimit,
+                $capPeriod,
+                $capTimezone,
+                $id
+            );
+        }
 
         $ok = $stmt->execute();
         $stmt->close();
@@ -249,6 +326,10 @@ class Offer
 
         if (!isset($data['payout_value']) || $data['payout_value'] < 0) {
             $errors['payout_value'] = 'Payout value must be 0 or greater';
+        }
+
+        if (!empty($data['url_suffix']) && strlen((string)$data['url_suffix']) > 2048) {
+            $errors['url_suffix'] = 'URL suffix must be 2048 characters or less';
         }
 
         // Validate CAP settings if enabled

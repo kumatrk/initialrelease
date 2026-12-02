@@ -52,6 +52,7 @@ abstract class BaseController
             'id' => (int)$row['id'],
             'name' => $row['name'],
             'postback_template' => $row['postback_template'] ?? null,
+            'url_suffix' => $row['url_suffix'] ?? null,
             'notes' => $row['notes'] ?? null,
             'created_at' => $row['created_at'] ?? null,
             'updated_at' => $row['updated_at'] ?? null,
@@ -82,6 +83,7 @@ abstract class BaseController
             'payout_value' => (float)$row['payout_value'],
             'network_id' => isset($row['network_id']) ? (int)$row['network_id'] : null,
             'network_name' => $row['network_name'] ?? null,
+            'url_suffix' => $row['url_suffix'] ?? null,
             'notes' => $row['notes'] ?? null,
             'is_24_7' => (bool)(int)($row['is_24_7'] ?? 1),
             'schedule_days' => $row['schedule_days'] ?? [],
@@ -102,7 +104,7 @@ abstract class BaseController
     {
         $data = [];
         $fields = [
-            'name', 'url', 'payout_type', 'payout_value', 'network_id', 'notes',
+            'name', 'url', 'payout_type', 'payout_value', 'network_id', 'url_suffix', 'notes',
             'is_24_7', 'schedule_days', 'schedule_start_time', 'schedule_end_time', 'schedule_timezone',
             'cap_enabled', 'cap_limit', 'cap_period', 'cap_timezone',
         ];

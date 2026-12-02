@@ -208,6 +208,13 @@ class Redirector
         $offerId = $destinationData['offer_id'] ?? null;
         $landingPageId = $destinationData['landing_page_id'] ?? null;
 
+        // Auto-append offer URL suffix (offer override → network default).
+        // Done before token replacement so {click_id} etc. inside the
+        // suffix resolve together with the offer URL.
+        if ($offerId && !empty($destinationData['offer_url_suffix'])) {
+            $destination = OfferUrlSuffix::append($destination, $destinationData['offer_url_suffix']);
+        }
+
         // Determine if this is a direct to offer (DTO or Split direct path) flow
         $isDirectToOffer = $this->guardEmergency === 'lp' || $this->isDirectToOffer($campaign, $destination);
         if ($this->guardEmergency === 'lp') {
@@ -990,7 +997,18 @@ class Redirector
         
         if ($itemType === 'offer') {
             try {
-                $stmt = $this->db->prepare("SELECT url FROM offers WHERE id = ?");
+                // Offer suffix (per-offer first, then network default) so the
+                // suffix is appended once and tokens inside it still resolve.
+                $stmt = $this->db->prepare(
+                    "SELECT o.url, o.url_suffix, n.url_suffix AS network_url_suffix
+                     FROM offers o
+                     LEFT JOIN networks n ON n.id = o.network_id
+                     WHERE o.id = ?"
+                );
+                if (!$stmt) {
+                    // Pre-migration fallback: no suffix columns yet.
+                    $stmt = $this->db->prepare("SELECT url FROM offers WHERE id = ?");
+                }
                 if (!$stmt) {
                     error_log("Redirector: Failed to prepare offer query: " . $this->db->error);
                     return null;
@@ -1003,8 +1021,11 @@ class Redirector
                     $this->debugLog("Redirector: Offer ID {$item['id']} not found or has no URL");
                     return null;
                 }
+                $offerSuffix = OfferUrlSuffix::normalize($offer['url_suffix'] ?? null)
+                    ?? OfferUrlSuffix::normalize($offer['network_url_suffix'] ?? null);
                 return [
                     'url' => $offer['url'],
+                    'offer_url_suffix' => $offerSuffix,
                     'offer_id' => (int)$item['id'],
                     'landing_page_id' => null
                 ];

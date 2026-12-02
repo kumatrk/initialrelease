@@ -2,8 +2,8 @@
   "schema": "simplekuma-upgrade-manifest",
   "schema_version": 1,
   "release": {
-    "version": "1.1.5.41",
-    "release_date": "2026-11-30",
+    "version": "1.1.5.42",
+    "release_date": "2026-12-02",
     "channel": "stable"
   },
   "purpose": "Overlay this release onto an existing install without replacing config, storage, or database data.",
@@ -235,6 +235,10 @@
     {
       "file": "database/migrations/113_add_campaign_meta_capi_event_source_alias.sql",
       "description": "Optional Meta CAPI event_source_url alias domain on campaigns"
+    },
+    {
+      "file": "database/migrations/114_add_offer_url_suffix.sql",
+      "description": "Auto-append offer URL suffix: nullable url_suffix on networks (default) and offers (per-offer override)"
     }
   ],
   "agent_workflow": [
@@ -298,6 +302,8 @@
     "database/migrations/111_add_campaign_cost_model.sql",
     "database/migrations/112_add_campaign_cpm_history_fixed.sql",
     "database/migrations/113_add_campaign_meta_capi_event_source_alias.sql",
+    "database/migrations/114_add_offer_url_suffix.sql",
+    "src/Tracking/OfferUrlSuffix.php",
     "src/Tracking/MetaCapiEventSourceUrl.php",
     "src/Tracking/RedirectRuleOperators.php",
     "src/Tracking/CampaignCpmCostFixer.php",

@@ -604,7 +604,15 @@ class LPRotator
      */
     private function getOfferData(int $offerId): ?array
     {
-        $stmt = $this->db->prepare("SELECT url FROM offers WHERE id = ?");
+        $stmt = $this->db->prepare(
+            "SELECT o.url, o.url_suffix, n.url_suffix AS network_url_suffix
+             FROM offers o
+             LEFT JOIN networks n ON n.id = o.network_id
+             WHERE o.id = ?"
+        );
+        if (!$stmt) {
+            $stmt = $this->db->prepare("SELECT url FROM offers WHERE id = ?");
+        }
         $stmt->bind_param('i', $offerId);
         $stmt->execute();
         $result = $stmt->get_result();
@@ -612,8 +620,11 @@ class LPRotator
         if (!$offer || !isset($offer['url'])) {
             return null;
         }
+        $offerSuffix = OfferUrlSuffix::normalize($offer['url_suffix'] ?? null)
+            ?? OfferUrlSuffix::normalize($offer['network_url_suffix'] ?? null);
+        $url = OfferUrlSuffix::append($offer['url'], $offerSuffix);
         return [
-            'url' => $offer['url'],
+            'url' => $url,
             'offer_id' => $offerId
         ];
     }

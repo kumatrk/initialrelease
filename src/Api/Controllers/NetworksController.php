@@ -44,6 +44,7 @@ class NetworksController extends BaseController
         $data = [
             'name' => $input['name'] ?? '',
             'postback_template' => $input['postback_template'] ?? null,
+            'url_suffix' => $input['url_suffix'] ?? null,
             'notes' => $input['notes'] ?? null,
         ];
 
@@ -75,6 +76,8 @@ class NetworksController extends BaseController
             'name' => $input['name'] ?? $existing['name'],
             'postback_template' => array_key_exists('postback_template', $input)
                 ? $input['postback_template'] : ($existing['postback_template'] ?? null),
+            'url_suffix' => array_key_exists('url_suffix', $input)
+                ? $input['url_suffix'] : ($existing['url_suffix'] ?? null),
             'notes' => array_key_exists('notes', $input) ? $input['notes'] : ($existing['notes'] ?? null),
         ]);
 

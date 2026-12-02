@@ -4,6 +4,23 @@
 
 ---
 
+# Simple Kuma Tracker Version 1.1.5.42
+
+## Changes in 1.1.5.42
+
+### Fix: Offers accept sub-cent payouts (e.g. $0.002 CPA)
+- Offer Payout Value input now accepts any precision (`step="any"`) — `step="0.01"` previously blocked values like `0.002` in the browser
+- Offers list shows sub-dollar payouts with up to 6 decimals instead of `$0.00`
+- **No migration.** DB already `DECIMAL(12,6)`; server validation already `>= 0`
+
+### New: Auto-append Offer URL suffix (per network + per offer)
+- **Networks → Edit:** set **Default Offer URL Suffix** once (e.g. `&subid={click_id}`) — no more manual suffix on every Offer
+- **Offers → Add/Edit:** **Offer URL Suffix** auto-fills from the picked network; per-offer value overrides the network default
+- Redirect time (`/km/` direct + LP → Offer) appends the suffix automatically, `{click_id}` / traffic tokens inside it resolve, and keys already on the URL are never duplicated; fragment (`#...`) stays last
+- API exposes `url_suffix` on offers + networks; migration `114_add_offer_url_suffix.sql` (nullable columns only)
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.41
 
 ## Changes in 1.1.5.41

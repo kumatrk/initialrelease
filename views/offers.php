@@ -70,6 +70,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'payout_type' => $_POST['payout_type'] ?? 'CPA',
             'payout_value' => isset($_POST['payout_value']) ? (float)$_POST['payout_value'] : 0,
             'network_id' => !empty($_POST['network_id']) ? (int)$_POST['network_id'] : null,
+            'url_suffix' => trim((string)($_POST['url_suffix'] ?? '')) !== '' ? trim((string)$_POST['url_suffix']) : null,
             'tags' => !empty($_POST['tags']) ? trim((string)$_POST['tags']) : null,
             'notes' => $_POST['notes'] ?? '',
             'is_24_7' => isset($_POST['is_24_7']) ? (int)$_POST['is_24_7'] : 1,
@@ -232,7 +233,7 @@ $db->close();
                                     </span>
                                 </td>
                                 <td style="font-weight: 600; color: #28a745;">
-                                    $<?= number_format($off['payout_value'], 2) ?>
+                                    $<?= (function ($v) { $v = (float) $v; return ($v > 0 && $v < 1) ? rtrim(rtrim(number_format($v, 6, '.', ''), '0'), '.') : number_format($v, 2); })($off['payout_value']) ?>
                                 </td>
                                 <td style="max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-family: monospace;" title="<?= htmlspecialchars($off['url']) ?>">
                                     <?= htmlspecialchars($off['url']) ?>
@@ -343,7 +344,7 @@ $db->close();
                             <div style="margin-bottom: var(--spacing-sm);">
                                 <div style="font-size: 11px; color: #666; margin-bottom: 4px;"><strong>Payout Value</strong></div>
                                 <div style="font-weight: 600; font-size: 18px; color: #28a745;">
-                                    $<?= number_format($off['payout_value'], 2) ?>
+                                    $<?= (function ($v) { $v = (float) $v; return ($v > 0 && $v < 1) ? rtrim(rtrim(number_format($v, 6, '.', ''), '0'), '.') : number_format($v, 2); })($off['payout_value']) ?>
                                 </div>
                             </div>
                             
@@ -702,6 +703,21 @@ $db->close();
                     <?php endif; ?>
                 </div>
 
+                <!-- Offer URL Suffix (auto-appended) -->
+                <div style="margin-bottom: 24px;">
+                    <label style="display: block; font-weight: 600; margin-bottom: 8px;">
+                        Offer URL Suffix <span style="color: #666; font-weight: 400;">(optional — auto-appended to this offer)</span>
+                    </label>
+                    <input type="text" name="url_suffix" id="offer_url_suffix_input"
+                           value="<?= htmlspecialchars($editOffer['url_suffix'] ?? $_POST['url_suffix'] ?? '') ?>"
+                           placeholder="&subid={click_id}"
+                           style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px; font-family: monospace; font-size: 13px;">
+                    <div style="font-size: 12px; color: #666; margin-top: 4px;">Appended automatically at click time (e.g. <code>&amp;subid={click_id}</code>). Leave empty to use the Network default below. Tokens inside the suffix resolve like Offer URL tokens.</div>
+                    <?php if (isset($errors['url_suffix'])): ?>
+                        <div style="color: #d32f2f; font-size: 14px; margin-top: 4px;"><?= htmlspecialchars($errors['url_suffix']) ?></div>
+                    <?php endif; ?>
+                </div>
+
                 <!-- Payout Details -->
                 <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin-bottom: 24px;">
                     <div>
@@ -731,7 +747,7 @@ $db->close();
                         </label>
                         <input type="number" name="payout_value" 
                                value="<?= htmlspecialchars($editOffer['payout_value'] ?? $_POST['payout_value'] ?? '0.00') ?>" 
-                               step="0.01" 
+                               step="any" 
                                min="0" 
                                required
                                placeholder="25.00"
@@ -746,16 +762,16 @@ $db->close();
                         <label style="display: block; font-weight: 600; margin-bottom: 8px;">
                             Network (Optional)
                         </label>
-                        <select name="network_id"
+                        <select name="network_id" id="offer_network_select" onchange="applyNetworkDefaultSuffix()"
                                 style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px;">
                             <option value="">No network</option>
                             <?php foreach ($networks as $net): ?>
-                                <option value="<?= $net['id'] ?>" <?= ($editOffer['network_id'] ?? 0) == $net['id'] ? 'selected' : '' ?>>
+                                <option value="<?= $net['id'] ?>" data-url-suffix="<?= htmlspecialchars($net['url_suffix'] ?? '', ENT_QUOTES) ?>" <?= ($editOffer['network_id'] ?? 0) == $net['id'] ? 'selected' : '' ?>>
                                     <?= htmlspecialchars($net['name']) ?>
                                 </option>
                             <?php endforeach; ?>
                         </select>
-                        <div style="font-size: 12px; color: #666; margin-top: 4px;">The affiliate network providing this offer</div>
+                        <div style="font-size: 12px; color: #666; margin-top: 4px;">The affiliate network providing this offer. Its Default Offer URL Suffix auto-fills above when picked.</div>
                     </div>
                 </div>
 
@@ -1019,6 +1035,22 @@ $db->close();
             </form>
 
             <script>
+            // Suffix prefill: once the user types their own suffix we stop
+            // overwriting it when they change the Network dropdown.
+            let offerSuffixManual = false;
+            document.addEventListener('DOMContentLoaded', function() {
+                const suffixInput = document.getElementById('offer_url_suffix_input');
+                if (suffixInput) suffixInput.addEventListener('input', () => { offerSuffixManual = true; });
+            });
+            function applyNetworkDefaultSuffix() {
+                if (offerSuffixManual) return;
+                const netSelect = document.getElementById('offer_network_select');
+                const suffixInput = document.getElementById('offer_url_suffix_input');
+                if (!netSelect || !suffixInput) return;
+                const opt = netSelect.options[netSelect.selectedIndex];
+                suffixInput.value = (opt && opt.dataset && opt.dataset.urlSuffix) ? opt.dataset.urlSuffix : '';
+            }
+            
             function toggleScheduleFields(show) {
                 const scheduleFields = document.getElementById('schedule_fields');
                 if (scheduleFields) {
