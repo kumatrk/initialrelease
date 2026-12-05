@@ -4,6 +4,18 @@
 
 ---
 
+# Simple Kuma Tracker Version 1.1.5.43
+
+## Changes in 1.1.5.43
+
+### Fix: Multi-campaign Hour breakdown sorted alphabetically
+- Combined / all-campaign **Breakdown → By hour** sorted Name as strings (`1 AM`, `1 PM`, `10 AM`…), so hours were not chronological
+- Single-campaign Hour was already correct (numeric `0–23` keys); multi now matches that order (`12 AM` → `11 PM`)
+- Same chrono Name sort for multi Date / Week / Day of week; flat Offer › Hour composites no longer put `10` before `2`
+- **No migration.** Sort / label display only
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.42
 
 ## Changes in 1.1.5.42

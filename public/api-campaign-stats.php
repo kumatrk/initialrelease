@@ -392,28 +392,69 @@ try {
                 break;
             }
             $nodePrefix = trim((string) ($_GET['node'] ?? ''));
+            $edgeKey = trim((string) ($_GET['edge'] ?? ''));
+            $pathPage = max(1, (int) ($_GET['path_page'] ?? $_GET['page'] ?? 1));
+            $pathPerPage = max(1, min(
+                FunnelStatsService::MAX_PATH_PER_PAGE,
+                (int) ($_GET['path_per_page'] ?? $_GET['per_page'] ?? FunnelStatsService::DEFAULT_PATH_PER_PAGE)
+            ));
+            $pathSort = trim((string) ($_GET['path_sort'] ?? $_GET['sort'] ?? 'revenue'));
+            $pathOrder = trim((string) ($_GET['path_order'] ?? $_GET['order'] ?? 'desc'));
+            $hideZeroPaths = !isset($_GET['hide_zero']) || (string) $_GET['hide_zero'] !== '0';
+            $pathStatus = strtolower(trim((string) ($_GET['path_status'] ?? 'all')));
+            if (!in_array($pathStatus, ['all', 'offer_reached', 'abandoned', 'converted'], true)) {
+                $pathStatus = 'all';
+            }
             $cacheParts['node'] = $nodePrefix;
+            $cacheParts['edge'] = $edgeKey;
+            $cacheParts['path_page'] = $pathPage;
+            $cacheParts['path_per_page'] = $pathPerPage;
+            $cacheParts['path_sort'] = $pathSort;
+            $cacheParts['path_order'] = $pathOrder;
+            $cacheParts['hide_zero'] = $hideZeroPaths ? 1 : 0;
+            $cacheParts['path_status'] = $pathStatus;
             $cacheKey = CampaignStatsResponseCache::makeKey($userId, 'funnel', $cacheParts);
             $payload = CampaignStatsResponseCache::remember($cacheKey, static function () use (
                 $db,
                 $campaignId,
                 $dateFrom,
                 $dateTo,
-                $nodePrefix
+                $nodePrefix,
+                $edgeKey,
+                $pathPage,
+                $pathPerPage,
+                $pathSort,
+                $pathOrder,
+                $hideZeroPaths,
+                $pathStatus
             ) {
                 return ReportingConcurrencyGuard::run(static function () use (
                     $db,
                     $campaignId,
                     $dateFrom,
                     $dateTo,
-                    $nodePrefix
+                    $nodePrefix,
+                    $edgeKey,
+                    $pathPage,
+                    $pathPerPage,
+                    $pathSort,
+                    $pathOrder,
+                    $hideZeroPaths,
+                    $pathStatus
                 ) {
                     $funnel = new FunnelStatsService($db);
                     return $funnel->getFunnelReport(
                         $campaignId,
                         $dateFrom,
                         $dateTo,
-                        $nodePrefix !== '' ? $nodePrefix : null
+                        $nodePrefix !== '' ? $nodePrefix : null,
+                        $edgeKey !== '' ? $edgeKey : null,
+                        $pathPage,
+                        $pathPerPage,
+                        $pathSort,
+                        $pathOrder,
+                        $hideZeroPaths,
+                        $pathStatus
                     );
                 });
             }, StatsResponseCache::TTL_BREAKDOWN);

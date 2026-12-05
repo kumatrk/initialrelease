@@ -3378,6 +3378,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                             'prefer_export_on_create' => false,
                             'embedded' => true,
                             'show_link_helper' => true,
+                            'campaign_base_url' => Formatter::getCampaignBaseUrl($editCampaign ?? null),
                         ]);
                     }
                     ?>

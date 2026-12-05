@@ -113,6 +113,15 @@
             sort: state.sort,
             order: state.order,
             layout: state.layout,
+            funnelView: state.funnelView,
+            funnelPathSort: state.funnelPathSort,
+            funnelHideZero: state.funnelHideZero,
+            funnelMatrixMetric: state.funnelMatrixMetric,
+            funnelSankeyMode: state.funnelSankeyMode,
+            funnelPathFilter: state.funnelPathFilter,
+            funnelSankeyHideExits: state.funnelSankeyHideExits,
+            funnelSankeyVolume: state.funnelSankeyVolume,
+            funnelSankeySlot: state.funnelSankeySlot,
         }));
     }
 
@@ -186,6 +195,33 @@
         savedViews: [],
         savedViewsUseServer: false,
         layout: prefs.layout === 'flat' ? 'flat' : 'nested',
+        funnelView: ['flow', 'levels', 'paths'].includes(prefs.funnelView) ? prefs.funnelView : 'flow',
+        funnelPathSort: typeof prefs.funnelPathSort === 'string' && prefs.funnelPathSort ? prefs.funnelPathSort : 'revenue',
+        funnelHideZero: prefs.funnelHideZero !== false,
+        funnelMatrixMetric: typeof prefs.funnelMatrixMetric === 'string' && prefs.funnelMatrixMetric
+            ? prefs.funnelMatrixMetric
+            : 'drop_off_pct',
+        funnelSankeyMode: ['visitors', 'conversions', 'revenue'].includes(prefs.funnelSankeyMode)
+            ? prefs.funnelSankeyMode
+            : 'visitors',
+        funnelPathFilter: ['all', 'offer_reached', 'abandoned', 'converted'].includes(prefs.funnelPathFilter)
+            ? prefs.funnelPathFilter
+            : 'all',
+        // Flow chart readability: hide exits + thin ribbons by default.
+        funnelSankeyHideExits: prefs.funnelSankeyHideExits !== false,
+        funnelSankeyVolume: ['all', 'hide_thin', 'major'].includes(prefs.funnelSankeyVolume)
+            ? prefs.funnelSankeyVolume
+            : 'hide_thin',
+        funnelSankeySlot: (() => {
+            const n = parseInt(prefs.funnelSankeySlot, 10);
+            return (n >= 1 && n <= 5) ? n : 0;
+        })(),
+        funnelPathPage: 1,
+        funnelData: null,
+        funnelEdge: '',
+        funnelMatrixSelection: null,
+        funnelExpandedPaths: {},
+        funnelInsightCards: [],
     };
 
     const fmtMoney = (n) => {
@@ -250,31 +286,67 @@
 
     async function fetchJson(params) {
         const signal = requestAbort ? requestAbort.signal : undefined;
+        const throwIfAborted = () => {
+            if (signal && signal.aborted) {
+                const abortErr = new Error('Aborted');
+                abortErr.name = 'AbortError';
+                throw abortErr;
+            }
+        };
         const doFetch = async () => {
+            throwIfAborted();
             const res = await fetch(qs(params), {
                 credentials: 'same-origin',
                 headers: { 'X-Requested-With': 'XMLHttpRequest' },
                 signal,
             });
+            throwIfAborted();
+            const text = await res.text();
+            throwIfAborted();
             let data;
             try {
-                data = await res.json();
+                data = text ? JSON.parse(text) : null;
             } catch (parseErr) {
-                // Aborted / killed responses often have empty bodies — treat as abort, not a user error.
-                if (signal && signal.aborted) {
-                    const abortErr = new Error('Aborted');
-                    abortErr.name = 'AbortError';
-                    throw abortErr;
-                }
-                throw parseErr;
+                // Aborted / killed responses often have empty or truncated bodies.
+                throwIfAborted();
+                const snippet = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+                const err = new Error(
+                    snippet
+                        ? ('Bad stats response (' + res.status + '): ' + snippet)
+                        : ('Bad stats response (' + res.status + ')')
+                );
+                err.name = 'StatsParseError';
+                err.status = res.status;
+                throw err;
+            }
+            if (!data || typeof data !== 'object') {
+                throwIfAborted();
+                const err = new Error('Empty stats response (' + res.status + ')');
+                err.name = 'StatsParseError';
+                err.status = res.status;
+                throw err;
             }
             return { res, data };
         };
 
-        let { res, data } = await doFetch();
-        if (data && data.busy) {
-            await new Promise((r) => setTimeout(r, 800));
+        // ReportingConcurrencyGuard only allows 2 heavy reports at once. Overview
+        // chart + breakdown clicks collide often — retry busy with backoff.
+        let res;
+        let data;
+        const maxBusyAttempts = 6;
+        for (let attempt = 0; attempt < maxBusyAttempts; attempt++) {
             ({ res, data } = await doFetch());
+            if (!(data && data.busy)) {
+                break;
+            }
+            if (attempt === maxBusyAttempts - 1) {
+                break;
+            }
+            await new Promise((r) => setTimeout(r, 400 + attempt * 350));
+            throwIfAborted();
+        }
+        if (data && data.busy) {
+            throw new Error(data.error || 'Server is busy running other reports. Wait a moment and try again.');
         }
         if (!data.ok) {
             throw new Error(data.error || 'Request failed');
@@ -299,7 +371,18 @@
         if (!msg) {
             return 'Something went wrong loading stats.';
         }
-        if (/sql_mode|only_full_group_by|SQLSTATE|mysqli|GROUP BY clause|syntax error|Query failed/i.test(msg)) {
+        if (/busy running other reports|Server is busy/i.test(msg)) {
+            return 'Server is busy running other reports. Wait a moment and try again.';
+        }
+        if (/Invalid group_by|not available for this campaign|not valid for this campaign/i.test(msg)) {
+            const m = msg.match(/Invalid group_by '([^']+)'/i);
+            const key = m ? m[1] : 'That dimension';
+            return key + ' is not available for this campaign’s traffic source. Remove it and run again.';
+        }
+        if (/StatsParseError|Bad stats response|Empty stats response|Unexpected token|is not valid JSON|Failed to execute 'json'/i.test(msg)) {
+            return 'Couldn’t read the stats response. Wait a second and run the report again.';
+        }
+        if (/sql_mode|only_full_group_by|SQLSTATE|mysqli|GROUP BY clause|syntax error|Query failed|max_statement_time/i.test(msg)) {
             return 'Couldn’t load this report. Try again or change your filters.';
         }
         if (msg.length > 140) {
@@ -1094,10 +1177,14 @@
         const filtered = dims.filter((d) => available.has(d));
         if (filtered.length === 0) return;
         state.dimensions = filtered;
+        state.breakdownPage = 1;
         renderDimensionTags();
         populateDimensionSelect();
         savePrefs();
         syncDimensionPresetActiveState();
+        if (state.tab === 'breakdown') {
+            loadBreakdown();
+        }
     }
 
     async function loadSummary() {
@@ -1851,6 +1938,17 @@
             date_from: state.dateFrom,
             date_to: state.dateTo,
         });
+        // Prefs are global — drop tokens from another traffic source (e.g. bann/zoneid)
+        // so nested expand does not 422 on the next level.
+        const allowed = new Set(state.availableDimensions.map((d) => d.key));
+        const before = state.dimensions.slice();
+        state.dimensions = before.filter((d) => allowed.has(d));
+        if (state.dimensions.length === 0) {
+            state.dimensions = allowed.has('offer') ? ['offer'] : (state.availableDimensions[0] ? [state.availableDimensions[0].key] : []);
+        }
+        if (before.join(',') !== state.dimensions.join(',')) {
+            savePrefs();
+        }
         renderDimensionTags();
         populateDimensionSelect();
         populateDimensionPresets();
@@ -2132,7 +2230,9 @@
     }
 
     function breakdownSortParams() {
-        if (state.dimensions[0] === 'date' && !state.sortByUser) {
+        const dim0 = state.dimensions[0];
+        // Chronological Name order for time dims (multi-campaign hour used to sort "1 AM"/"1 PM" as strings).
+        if (!state.sortByUser && (dim0 === 'date' || dim0 === 'hour' || dim0 === 'day_of_week' || dim0 === 'week')) {
             return { sort: 'group', order: 'asc' };
         }
         return { sort: state.sort, order: state.order };
@@ -2433,6 +2533,9 @@
     }
 
     let funnelNodePrefix = '';
+    let funnelEchartsLoading = null;
+    let funnelSankeyChart = null;
+    let funnelLoadSeq = 0;
 
     function selectedCampaignFlowType() {
         if (isMultiCampaign()) return '';
@@ -2451,107 +2554,1390 @@
         }
     }
 
-    async function loadFunnelReport() {
-        const levelsEl = document.getElementById('stats-v2-funnel-levels');
-        const stepsEl = document.getElementById('stats-v2-funnel-steps');
-        const pathsEl = document.getElementById('stats-v2-funnel-paths');
-        const nodeLabel = document.getElementById('stats-v2-funnel-node-label');
-        if (!levelsEl || !stepsEl || !pathsEl) return;
-        if (selectedCampaignFlowType() !== 'DeepFunnel') return;
+    function setFunnelView(view) {
+        if (!['flow', 'levels', 'paths'].includes(view)) view = 'flow';
+        state.funnelView = view;
+        savePrefs();
+        document.querySelectorAll('.stats-v2-funnel-subtab').forEach((btn) => {
+            const on = btn.dataset.funnelView === view;
+            btn.classList.toggle('active', on);
+            btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        document.querySelectorAll('.stats-v2-funnel-view').forEach((panel) => {
+            panel.classList.toggle('active', panel.dataset.funnelPanel === view);
+        });
+        if (view === 'flow') {
+            renderFunnelSankey(state.funnelData);
+        }
+    }
 
-        levelsEl.innerHTML = '<span style="color:#888;">Loading…</span>';
-        stepsEl.innerHTML = '';
-        pathsEl.innerHTML = '';
+    function funnelNull(v, suffix) {
+        if (v == null || v === '') return '—';
+        return suffix ? (v + suffix) : String(v);
+    }
+
+    const FUNNEL_SLOT_COLORS_FALLBACK = ['#2e7d32', '#1565c0', '#7b1fa2', '#ef6c00', '#c2185b'];
+    const FUNNEL_EXIT_COLOR_FALLBACK = '#9e9e9e';
+    const FUNNEL_LOW_SAMPLE = 30;
+
+    function funnelThemeTokens() {
+        const root = document.querySelector('.stats-v2-page') || document.documentElement;
+        const cs = getComputedStyle(root);
+        const read = (name, fallback) => {
+            const v = (cs.getPropertyValue(name) || '').trim();
+            return v || fallback;
+        };
+        const dark = document.documentElement.getAttribute('data-theme-base') === 'dark';
+        return {
+            dark,
+            text: read('--stats-v2-text', dark ? '#e8eaed' : '#111827'),
+            muted: read('--stats-v2-text-muted', dark ? '#9aa0a6' : '#4b5563'),
+            surface: read('--stats-v2-surface', dark ? '#252a30' : '#ffffff'),
+            border: read('--stats-v2-border', dark ? '#3a424b' : '#e5e7eb'),
+            slots: [
+                read('--funnel-slot-1', dark ? '#81c784' : FUNNEL_SLOT_COLORS_FALLBACK[0]),
+                read('--funnel-slot-2', dark ? '#64b5f6' : FUNNEL_SLOT_COLORS_FALLBACK[1]),
+                read('--funnel-slot-3', dark ? '#ce93d8' : FUNNEL_SLOT_COLORS_FALLBACK[2]),
+                read('--funnel-slot-4', dark ? '#ffb74d' : FUNNEL_SLOT_COLORS_FALLBACK[3]),
+                read('--funnel-slot-5', dark ? '#f48fb1' : FUNNEL_SLOT_COLORS_FALLBACK[4]),
+            ],
+            exit: read('--funnel-slot-exit', dark ? '#b0b7bf' : FUNNEL_EXIT_COLOR_FALLBACK),
+        };
+    }
+
+    function funnelSlotColor(slot) {
+        const s = Math.max(1, Math.min(5, Number(slot) || 1));
+        return funnelThemeTokens().slots[s - 1];
+    }
+
+    function funnelParseToken(token) {
+        const t = String(token || '');
+        if (t.startsWith('o:')) {
+            return { kind: 'offer', level: 0, slot: parseInt(t.slice(2), 10) || 0, token: t };
+        }
+        if (t.startsWith('x:')) {
+            return { kind: 'exit', level: parseInt(t.slice(2), 10) || 0, slot: 0, token: t };
+        }
+        const bits = t.split(':');
+        return {
+            kind: 'landing',
+            level: parseInt(bits[0], 10) || 0,
+            slot: parseInt(bits[1], 10) || 0,
+            token: t,
+        };
+    }
+
+    function funnelCompactLabel(token, node) {
+        const p = funnelParseToken(token);
+        if (p.kind === 'offer') return 'Offer ' + (p.slot || '?');
+        if (p.kind === 'exit') return 'Exit';
+        // Column headers already show the level — keep node labels short like the mock.
+        return 'LP ' + (p.slot || '?');
+    }
+
+    function funnelPastelColor(hex, mixWith, amount) {
+        // Simple hex → rgba wash for soft node fills (theme-safe).
+        const h = String(hex || '').replace('#', '');
+        if (h.length !== 6) return hex;
+        const r = parseInt(h.slice(0, 2), 16);
+        const g = parseInt(h.slice(2, 4), 16);
+        const b = parseInt(h.slice(4, 6), 16);
+        const a = Math.max(0.12, Math.min(0.55, amount == null ? 0.22 : amount));
+        return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+    }
+
+    function syncFunnelFocusClearButtons() {
+        const hasFocus = !!(funnelNodePrefix || state.funnelEdge);
+        document.querySelectorAll('[data-funnel-clear-focus]').forEach((btn) => {
+            btn.hidden = !hasFocus;
+            btn.setAttribute('aria-hidden', hasFocus ? 'false' : 'true');
+        });
+    }
+
+    function dropSeverityClass(pct, entries) {
+        if (pct == null) return 'is-empty';
+        if (entries != null && entries > 0 && entries < FUNNEL_LOW_SAMPLE) return 'is-low-sample';
+        if (pct >= 25) return 'is-critical';
+        if (pct >= 15) return 'is-high';
+        if (pct >= 8) return 'is-moderate';
+        return 'is-low';
+    }
+
+    function clearFunnelFocus() {
+        const hadFocus = !!(funnelNodePrefix || state.funnelEdge);
+        funnelNodePrefix = '';
+        state.funnelEdge = '';
+        state.funnelPathPage = 1;
+        state.funnelMatrixSelection = null;
+        syncFunnelFocusClearButtons();
+        if (hadFocus && state.tab === 'funnel') {
+            loadFunnelReport();
+        } else {
+            renderFunnelMatrixSelect(null);
+        }
+    }
+
+    function setFunnelFocus(node, edge) {
+        const nextNode = node || '';
+        const nextEdge = edge || '';
+        if ((nextEdge && state.funnelEdge === nextEdge)
+            || (!nextEdge && nextNode && funnelNodePrefix === nextNode && !state.funnelEdge)) {
+            clearFunnelFocus();
+            return;
+        }
+        funnelNodePrefix = nextNode;
+        state.funnelEdge = nextEdge;
+        state.funnelPathPage = 1;
+        syncFunnelFocusClearButtons();
+        // Open the demoted tables so the filtered top paths are obvious.
+        document.querySelectorAll('.stats-v2-funnel-view[data-funnel-panel="flow"] details.stats-v2-funnel-details')
+            .forEach((d, idx) => { if (idx === 0) d.open = true; });
+        loadFunnelReport();
+    }
+
+    const FUNNEL_ANALYTICS_ICONS = {
+        reach: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>',
+        loss: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>',
+        offerCr: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h6l4 8h8"/><path d="M7 21h10"/><path d="M10 11l-3 10"/><path d="M14 11l3 10"/></svg>',
+        rpe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 5v6"/><path d="M18 9a6 6 0 1 1-6 6"/><path d="M18 12v6"/></svg>',
+        hop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/></svg>',
+        warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+        offer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>',
+        path: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="12" r="2"/><circle cx="6" cy="18" r="2"/><path d="M8 7l8 4"/><path d="M8 17l8-4"/></svg>',
+    };
+
+    function funnelAnalyticsIcon(key, cls) {
+        return '<span class="' + (cls || 'stats-v2-funnel-metric-ico') + '" aria-hidden="true">'
+            + (FUNNEL_ANALYTICS_ICONS[key] || FUNNEL_ANALYTICS_ICONS.reach)
+            + '</span>';
+    }
+
+    function renderFunnelKpis(totals) {
+        const el = document.getElementById('stats-v2-funnel-kpi');
+        if (!el) return;
+        const t = totals || {};
+        const entries = Number(t.entries || 0);
+        const offerClicks = Number(t.offer_clicks || 0);
+        const conversions = Number(t.conversions || 0);
+        const revenue = Number(t.revenue || 0);
+        const reach = t.offer_reach_rate == null ? null : Number(t.offer_reach_rate);
+        const preOfferLossPct = reach == null ? null : Math.max(0, Math.round((100 - reach) * 100) / 100);
+        const preOfferLossCount = reach == null ? null : Math.max(0, entries - offerClicks);
+        const offerCr = offerClicks > 0 ? Math.round((1000 * conversions / offerClicks)) / 10 : null;
+        const rpe = t.rpe == null ? null : Number(t.rpe);
+
+        const cards = [
+            {
+                tone: 'is-reach',
+                icon: 'reach',
+                label: 'Offer reach',
+                value: reach == null ? '—' : (reach.toFixed(2) + '%'),
+                valueClass: 'is-accent',
+                sub: offerClicks.toLocaleString() + ' of ' + entries.toLocaleString() + ' visitors',
+            },
+            {
+                tone: 'is-loss',
+                icon: 'loss',
+                label: 'Pre-offer loss',
+                value: preOfferLossPct == null ? '—' : (preOfferLossPct.toFixed(2) + '%'),
+                valueClass: '',
+                sub: (preOfferLossCount == null ? '—' : preOfferLossCount.toLocaleString()) + ' visitors',
+            },
+            {
+                tone: 'is-offer-cr',
+                icon: 'offerCr',
+                label: 'Offer conversion rate',
+                value: offerCr == null ? '—' : (offerCr.toFixed(2) + '%'),
+                valueClass: '',
+                sub: conversions.toLocaleString() + ' / ' + offerClicks.toLocaleString() + ' offer clicks',
+            },
+            {
+                tone: 'is-rpe',
+                icon: 'rpe',
+                label: 'Revenue / entry',
+                value: rpe == null ? '—' : fmtMoney(rpe),
+                valueClass: 'is-accent',
+                sub: fmtMoney(revenue) + ' / ' + entries.toLocaleString() + ' visitors',
+            },
+        ];
+
+        el.innerHTML = cards.map((c) => (
+            '<div class="stats-v2-funnel-metric ' + c.tone + '">'
+            + '<div class="stats-v2-funnel-metric-label">'
+            + funnelAnalyticsIcon(c.icon)
+            + '<span>' + escapeHtml(c.label) + '</span>'
+            + '</div>'
+            + '<div class="stats-v2-funnel-metric-value ' + c.valueClass + '">' + escapeHtml(c.value) + '</div>'
+            + '<div class="stats-v2-funnel-metric-sub">' + escapeHtml(c.sub) + '</div>'
+            + '</div>'
+        )).join('');
+    }
+
+    function applyFunnelInsightFocus(card) {
+        if (!card) return;
+        if (state.funnelView !== 'flow') setFunnelView('flow');
+        if (card.edge) {
+            setFunnelFocus('', card.edge);
+            return;
+        }
+        if (card.node) {
+            setFunnelFocus(card.node, '');
+        }
+    }
+
+    function funnelInsightIconKey(kind) {
+        if (kind === 'loss') return 'loss';
+        if (kind === 'hop') return 'hop';
+        if (kind === 'offer-warn' || kind === 'offer') return 'offer';
+        if (kind === 'warn') return 'warn';
+        return 'path';
+    }
+
+    function funnelInsightCardHtml(c, opts) {
+        const clickable = !!(c.node || c.edge);
+        const priority = c.priority
+            ? '<span class="stats-v2-funnel-insight-priority">Priority</span>'
+            : '';
+        const bars = (c.bars || []).map((b) => (
+            '<div class="stats-v2-funnel-insight-meter is-' + escapeHtml(b.tone || 'neutral') + '">'
+            + '<span class="stats-v2-funnel-insight-meter-track"><i style="width:' + Math.max(0, Math.min(100, Number(b.pct || 0))) + '%"></i></span>'
+            + (b.label
+                ? '<span class="stats-v2-funnel-insight-meter-label">' + escapeHtml(b.label) + '</span>'
+                : '')
+            + '</div>'
+        )).join('');
+        const note = c.note
+            ? '<p class="stats-v2-funnel-insight-note">' + escapeHtml(c.note) + '</p>'
+            : '';
+        const inspect = clickable
+            ? '<span class="stats-v2-funnel-insight-inspect">' + escapeHtml(c.inspect || 'Inspect →') + '</span>'
+            : '';
+        const dataAttrs = (c.node ? ' data-node="' + escapeHtml(c.node) + '"' : '')
+            + (c.edge ? ' data-edge="' + escapeHtml(c.edge) + '"' : '');
+        const tag = clickable ? 'button' : 'article';
+        const typeAttr = clickable ? ' type="button"' : '';
+        return '<' + tag + ' class="stats-v2-funnel-insight is-' + escapeHtml(c.kind || 'path')
+            + (clickable ? ' is-clickable' : '')
+            + (opts?.priorityFirst && c.priority ? ' is-priority' : '') + '"'
+            + typeAttr + dataAttrs + '>'
+            + '<div class="stats-v2-funnel-insight-kicker">'
+            + '<span class="stats-v2-funnel-insight-kind">'
+            + funnelAnalyticsIcon(funnelInsightIconKey(c.kind), 'stats-v2-funnel-insight-ico')
+            + escapeHtml(c.headline || c.title || '')
+            + '</span>'
+            + priority
+            + '</div>'
+            + '<div class="stats-v2-funnel-insight-metric">'
+            + '<strong>' + escapeHtml(c.metric || '') + '</strong>'
+            + '<span>' + escapeHtml(c.subject || '') + '</span>'
+            + '</div>'
+            + bars
+            + note
+            + inspect
+            + '</' + tag + '>';
+    }
+
+    function bindFunnelInsightClicks(root) {
+        root?.querySelectorAll('.stats-v2-funnel-insight.is-clickable').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                applyFunnelInsightFocus({
+                    node: btn.getAttribute('data-node') || '',
+                    edge: btn.getAttribute('data-edge') || '',
+                });
+            });
+        });
+    }
+
+    function renderFunnelInsights(data) {
+        const el = document.getElementById('stats-v2-funnel-insights');
+        const extra = document.getElementById('stats-v2-funnel-insights-extra');
+        const badge = document.getElementById('stats-v2-funnel-insights-badge');
+        const moreBtn = document.getElementById('stats-v2-funnel-insight-more');
+        const wrap = document.getElementById('stats-v2-funnel-insights-wrap');
+        if (!el) return;
+
+        const totals = data?.totals || {};
+        const levels = data?.levels || [];
+        const offers = data?.offers || [];
+        const paths = data?.paths || [];
+        const edges = data?.edges || [];
+        const steps = (data?.steps || []).filter((s) => Number(s.level) >= 1 && !String(s.token || '').startsWith('o:'));
+        const totalOfferClicks = Number(totals.offer_clicks || 0);
+        const totalRevenue = Number(totals.revenue || 0);
+        const pool = [];
+
+        let biggestLoss = null;
+        let preOfferLoss = 0;
+        levels.forEach((lv) => {
+            if (lv.terminal || Number(lv.level) === 0) return;
+            const drop = Number(lv.drop_off || 0);
+            preOfferLoss += drop;
+            if (!biggestLoss || drop > biggestLoss.drop) {
+                biggestLoss = {
+                    level: lv.level,
+                    label: lv.label || ('Level ' + lv.level),
+                    drop,
+                    pct: Number(lv.drop_off_pct || 0),
+                };
+            }
+        });
+        if (biggestLoss && biggestLoss.drop > 0) {
+            const share = preOfferLoss > 0 ? (100 * biggestLoss.drop / preOfferLoss) : 0;
+            pool.push({
+                id: 'loss-level',
+                kind: 'loss',
+                priority: true,
+                score: biggestLoss.drop * (1 + biggestLoss.pct / 100) + 100,
+                node: String(biggestLoss.level) + ':',
+                headline: 'Biggest traffic loss',
+                metric: biggestLoss.drop.toLocaleString() + ' visitors',
+                subject: biggestLoss.label,
+                bars: [{ pct: share, label: share.toFixed(1) + '% of pre-offer traffic loss', tone: 'danger' }],
+                inspect: 'Inspect level →',
+            });
+        }
+
+        let worstHop = null;
+        steps.forEach((s) => {
+            const drop = Number(s.drop_off || 0);
+            const n = Number(s.entries || 0);
+            const pct = s.drop_off_pct == null ? 0 : Number(s.drop_off_pct);
+            if (drop <= 0 || n <= 0) return;
+            const sampleBoost = n >= FUNNEL_LOW_SAMPLE ? 1.25 : 0.7;
+            const score = drop * sampleBoost;
+            if (!worstHop || score > worstHop.score) {
+                worstHop = {
+                    score, drop, pct, entries: n,
+                    name: s.name || s.token,
+                    token: s.token,
+                    slot: funnelParseToken(s.token).slot,
+                    level: funnelParseToken(s.token).level,
+                };
+            }
+        });
+        if (worstHop && worstHop.token) {
+            const subject = (worstHop.level ? ('L' + worstHop.level + ' · ') : '')
+                + (worstHop.slot ? ('Slot ' + worstHop.slot) : (worstHop.name || worstHop.token));
+            pool.push({
+                id: 'worst-hop',
+                kind: 'hop',
+                score: worstHop.score,
+                node: worstHop.token,
+                headline: 'Largest landing page loss',
+                metric: worstHop.drop.toLocaleString() + ' exits',
+                subject,
+                bars: [{ pct: worstHop.pct, label: worstHop.pct.toFixed(1) + '% drop-off rate', tone: 'warn' }],
+                inspect: 'Inspect landing page →',
+            });
+        } else if (edges.length) {
+            const topEdge = edges.slice().sort((a, b) => Number(b.transitions || 0) - Number(a.transitions || 0))[0];
+            if (topEdge && Number(topEdge.transitions || 0) > 0) {
+                pool.push({
+                    id: 'top-edge',
+                    kind: 'hop',
+                    score: Number(topEdge.transitions || 0),
+                    edge: topEdge.id || (String(topEdge.source) + '>' + String(topEdge.target)),
+                    headline: 'Busiest transition',
+                    metric: Number(topEdge.transitions || 0).toLocaleString() + ' journeys',
+                    subject: (topEdge.source_label || topEdge.source) + ' → ' + (topEdge.target_label || topEdge.target),
+                    bars: [{ pct: 70, label: 'Highest volume hop in range', tone: 'info' }],
+                    inspect: 'Inspect transition →',
+                });
+            }
+        }
+
+        let under = null;
+        const clickFloor = Math.max(20, Math.floor(totalOfferClicks * 0.08));
+        offers.forEach((o) => {
+            const clicks = Number(o.offer_clicks || 0);
+            if (clicks < clickFloor) return;
+            const clickShare = totalOfferClicks > 0 ? (100 * clicks / totalOfferClicks) : 0;
+            const revShare = totalRevenue > 0 ? (100 * Number(o.revenue || 0) / totalRevenue) : 0;
+            const gap = clickShare - revShare;
+            const cr = clicks > 0 ? (100 * Number(o.conversions || 0) / clicks) : 0;
+            if (gap < 5 && cr >= 8) return;
+            const score = gap * 2 + Math.max(0, 12 - cr);
+            if (!under || score > under.score) {
+                under = {
+                    score, gap, cr, clickShare, revShare,
+                    name: o.name || ('Offer ' + o.slot),
+                    slot: o.slot,
+                };
+            }
+        });
+        if (under) {
+            pool.push({
+                id: 'under-offer',
+                kind: 'offer-warn',
+                score: 50 + under.score,
+                node: 'o:' + (under.slot || ''),
+                headline: 'Underperforming offer',
+                metric: under.cr.toFixed(1) + '% CR',
+                subject: under.name,
+                bars: [
+                    { pct: under.clickShare, label: under.clickShare.toFixed(1) + '% of offer traffic', tone: 'info' },
+                ],
+                inspect: 'Inspect offer →',
+            });
+        }
+
+        let risky = null;
+        steps.forEach((s) => {
+            const pct = s.drop_off_pct == null ? -1 : Number(s.drop_off_pct);
+            const n = Number(s.entries || 0);
+            if (pct < 15 || n <= 0) return;
+            const score = pct * Math.log10(n + 10);
+            if (!risky || score > risky.score) {
+                const p = funnelParseToken(s.token);
+                risky = {
+                    score, pct, entries: n, drop: Number(s.drop_off || 0),
+                    token: s.token, name: s.name || s.token,
+                    level: p.level, slot: p.slot,
+                };
+            }
+        });
+        if (risky && risky.token && risky.token !== worstHop?.token) {
+            const subject = (risky.level ? ('L' + risky.level + ' · ') : '')
+                + (risky.slot ? ('Slot ' + risky.slot) : risky.name);
+            pool.push({
+                id: 'risky-lp',
+                kind: 'warn',
+                score: risky.score,
+                node: risky.token,
+                headline: 'High drop-off rate',
+                metric: risky.pct.toFixed(1) + '%',
+                subject,
+                bars: [{ pct: risky.pct, label: '', tone: 'warn' }],
+                note: risky.entries.toLocaleString() + ' entries · ~' + risky.drop.toLocaleString() + ' exits',
+                inspect: 'Inspect landing page →',
+            });
+        }
+
+        const hero = paths.slice().sort((a, b) => Number(b.revenue || 0) - Number(a.revenue || 0))[0];
+        if (hero && Number(hero.revenue || 0) > 0) {
+            const revShare = totalRevenue > 0 ? (100 * Number(hero.revenue) / totalRevenue) : 0;
+            const chipTxt = (hero.chips || []).map((c) => c.compact || c.label).join(' → ') || hero.path_label;
+            const firstChip = (hero.chips || []).find((c) => c.token) || null;
+            pool.push({
+                id: 'top-path',
+                kind: 'path',
+                score: Number(hero.revenue || 0) / Math.max(1, totalRevenue) * 35,
+                node: firstChip?.token || '',
+                headline: 'Highest earning journey',
+                metric: fmtMoney(hero.revenue),
+                subject: chipTxt || 'Top path',
+                bars: [{ pct: revShare, label: revShare.toFixed(1) + '% of campaign revenue', tone: 'good' }],
+                note: Number(hero.visitors || 0).toLocaleString() + ' visitors',
+                inspect: firstChip ? 'Inspect path entry →' : '',
+            });
+        }
+
+        if (!pool.length) {
+            el.innerHTML = '<p class="muted stats-v2-funnel-insights-empty">Insights appear once funnel traffic is available in this range.</p>';
+            if (extra) { extra.hidden = true; extra.innerHTML = ''; }
+            if (badge) badge.hidden = true;
+            if (moreBtn) moreBtn.hidden = true;
+            wrap?.classList.remove('is-expanded');
+            return;
+        }
+
+        pool.sort((a, b) => b.score - a.score);
+        // Prefer a diverse set for the 4-up strip (unique kinds first).
+        const primary = [];
+        const usedKinds = new Set();
+        const usedIds = new Set();
+        for (const c of pool) {
+            if (primary.length >= 4) break;
+            if (usedKinds.has(c.kind) && primary.length < 3) continue;
+            primary.push(c);
+            usedKinds.add(c.kind);
+            usedIds.add(c.id);
+        }
+        for (const c of pool) {
+            if (primary.length >= 4) break;
+            if (usedIds.has(c.id)) continue;
+            primary.push(c);
+            usedIds.add(c.id);
+        }
+        const leftover = pool.filter((c) => !usedIds.has(c.id));
+        state.funnelInsightCards = primary.concat(leftover);
+
+        if (badge) {
+            badge.hidden = false;
+            badge.textContent = pool.length + ' opportunit' + (pool.length === 1 ? 'y' : 'ies');
+        }
+        if (moreBtn) {
+            moreBtn.hidden = leftover.length === 0;
+            moreBtn.textContent = wrap?.classList.contains('is-expanded')
+                ? 'Hide extra insights'
+                : 'View all insights →';
+            moreBtn.setAttribute('aria-expanded', wrap?.classList.contains('is-expanded') ? 'true' : 'false');
+        }
+
+        el.innerHTML = primary.map((c) => funnelInsightCardHtml(c, { priorityFirst: true })).join('');
+        bindFunnelInsightClicks(el);
+
+        if (extra) {
+            if (leftover.length && wrap?.classList.contains('is-expanded')) {
+                extra.hidden = false;
+                extra.innerHTML = leftover.map((c) => funnelInsightCardHtml(c)).join('');
+                bindFunnelInsightClicks(extra);
+            } else {
+                extra.hidden = true;
+                extra.innerHTML = '';
+            }
+        }
+    }
+
+    function renderFunnelRetention(levels, totals) {
+        const el = document.getElementById('stats-v2-funnel-retention');
+        if (!el) return;
+        const entries = Number(totals?.entries || 0);
+        const rows = (levels || []).slice().sort((a, b) => {
+            const al = a.level === 0 ? 99 : a.level;
+            const bl = b.level === 0 ? 99 : b.level;
+            return al - bl;
+        });
+        if (!rows.length) {
+            el.innerHTML = '<p class="stats-v2-empty">No funnel level data in this range.</p>';
+            return;
+        }
+        let maxLoss = -1;
+        let maxLossLevel = null;
+        rows.forEach((lv) => {
+            if (lv.terminal) return;
+            const drop = Number(lv.drop_off || 0);
+            if (drop > maxLoss) {
+                maxLoss = drop;
+                maxLossLevel = lv.level;
+            }
+        });
+        const focusNode = funnelNodePrefix || '';
+        el.innerHTML = rows.map((lv) => {
+            const reachPct = entries > 0 ? Math.round(1000 * Number(lv.entries || 0) / entries) / 10 : 0;
+            const barPct = Math.max(0, Math.min(100, reachPct));
+            const isOffer = !!lv.terminal || Number(lv.level) === 0;
+            const node = isOffer ? 'o:' : (String(lv.level) + ':');
+            const isFocused = !state.funnelEdge && focusNode === node;
+            const isBiggest = !isOffer && lv.level === maxLossLevel && maxLoss > 0;
+            const cls = (isFocused ? ' is-focused' : '') + (isBiggest ? ' is-biggest-loss' : '');
+            const title = isOffer ? 'Offers' : (lv.label || ('Level ' + lv.level));
+            return '<button type="button" class="stats-v2-funnel-colhead' + cls + '" data-node="' + escapeHtml(node)
+                + '" aria-pressed="' + (isFocused ? 'true' : 'false') + '" title="Focus journeys that reached this column">'
+                + '<span class="stats-v2-funnel-colhead-title">' + escapeHtml(title) + '</span>'
+                + '<span class="stats-v2-funnel-colhead-count">' + Number(lv.entries || 0).toLocaleString() + '</span>'
+                + '<span class="stats-v2-funnel-colhead-reach">' + escapeHtml(String(reachPct)) + '% reach</span>'
+                + '<span class="stats-v2-funnel-colhead-bar"><i style="width:' + barPct + '%"></i></span>'
+                + '</button>';
+        }).join('');
+        el.querySelectorAll('[data-node]').forEach((btn) => {
+            btn.addEventListener('click', () => setFunnelFocus(btn.getAttribute('data-node') || '', ''));
+        });
+    }
+
+    function funnelFocusLabelText(focusNode, focusEdge) {
+        if (focusEdge) return 'Filtered · transition';
+        if (!focusNode) return 'All journeys';
+        if (focusNode === 'o:' || focusNode === 'o') return 'Filtered · Offers';
+        if (/^\d+:?$/.test(focusNode)) {
+            const lvl = focusNode.replace(':', '');
+            return 'Filtered · Level ' + lvl;
+        }
+        return 'Filtered · ' + funnelCompactLabel(focusNode);
+    }
+
+    function syncFunnelCampaignLabel() {
+        const el = document.getElementById('stats-v2-funnel-campaign-label');
+        if (!el) return;
+        const sel = document.getElementById('stats-v2-campaign');
+        const name = sel?.selectedOptions?.[0]?.textContent?.trim() || '';
+        const id = state.campaignId || '';
+        el.textContent = name
+            ? ('Campaign: #' + id + ' – ' + name)
+            : ('Campaign: #' + id);
+    }
+
+    function renderFunnelMiniBars(data) {
+        const lossEl = document.getElementById('stats-v2-funnel-loss-bars');
+        const revEl = document.getElementById('stats-v2-funnel-rev-bars');
+        if (lossEl) {
+            const levels = (data?.levels || []).filter((lv) => !lv.terminal && Number(lv.level) > 0 && Number(lv.drop_off || 0) > 0);
+            const max = Math.max(1, ...levels.map((lv) => Number(lv.drop_off || 0)));
+            lossEl.innerHTML = levels.length
+                ? levels.map((lv) => {
+                    const drop = Number(lv.drop_off || 0);
+                    const w = Math.round(100 * drop / max);
+                    return '<div class="stats-v2-funnel-mini-row">'
+                        + '<span>' + escapeHtml(lv.label || ('Level ' + lv.level)) + '</span>'
+                        + '<span class="stats-v2-funnel-mini-track is-loss"><i style="width:' + w + '%"></i></span>'
+                        + '<strong>' + drop.toLocaleString() + '</strong></div>';
+                }).join('')
+                : '<p class="muted">No pre-offer drop-off in range.</p>';
+        }
+        if (revEl) {
+            const offers = data?.offers || [];
+            const max = Math.max(1, ...offers.map((o) => Number(o.revenue || 0)));
+            revEl.innerHTML = offers.length
+                ? offers.map((o) => {
+                    const rev = Number(o.revenue || 0);
+                    const w = Math.round(100 * rev / max);
+                    return '<div class="stats-v2-funnel-mini-row">'
+                        + '<button type="button" class="btn btn-sm btn-outline df-focus-node" data-node="' + escapeHtml(o.token || '') + '">'
+                        + escapeHtml(o.name || ('Offer ' + o.slot)) + '</button>'
+                        + '<span class="stats-v2-funnel-mini-track is-rev"><i style="width:' + w + '%"></i></span>'
+                        + '<strong>' + fmtMoney(rev) + '</strong></div>';
+                }).join('')
+                : '<p class="muted">No offer revenue yet.</p>';
+            revEl.querySelectorAll('.df-focus-node').forEach((btn) => {
+                btn.addEventListener('click', () => setFunnelFocus(btn.getAttribute('data-node') || '', ''));
+            });
+        }
+    }
+
+    function renderFunnelOffers(offers) {
+        const el = document.getElementById('stats-v2-funnel-offers');
+        if (!el) return;
+        const rows = offers || [];
+        if (!rows.length) {
+            el.innerHTML = '<p class="stats-v2-empty">No offer exits yet.</p>';
+            return;
+        }
+        let html = '<table class="stats-v2-table"><thead><tr>'
+            + '<th>Offer</th><th class="num">Clicks</th><th class="num">Conv</th><th class="num">CR</th>'
+            + '<th class="num">Revenue</th><th class="num">Share</th><th class="num">EPC</th>'
+            + '</tr></thead><tbody>';
+        rows.forEach((o, idx) => {
+            const share = o.revenue_share != null ? Number(o.revenue_share) : 0;
+            html += '<tr class="' + (idx === 0 ? 'is-top-row' : '') + '">'
+                + '<td><button type="button" class="btn btn-sm btn-outline df-focus-node" data-node="' + escapeHtml(o.token || '') + '">'
+                + escapeHtml(o.name || ('Offer ' + o.slot)) + '</button></td>'
+                + '<td class="num">' + Number(o.offer_clicks || 0).toLocaleString() + '</td>'
+                + '<td class="num">' + Number(o.conversions || 0).toLocaleString() + '</td>'
+                + '<td class="num">' + funnelNull(o.cr, '%') + '</td>'
+                + '<td class="num">' + fmtMoney(o.revenue || 0) + '</td>'
+                + '<td class="num"><span class="stats-v2-funnel-share"><i style="width:' + Math.min(100, share) + '%"></i></span> '
+                + funnelNull(o.revenue_share, '%') + '</td>'
+                + '<td class="num">' + (o.epc == null ? '—' : fmtMoney(o.epc)) + '</td>'
+                + '</tr>';
+        });
+        html += '</tbody></table>';
+        el.innerHTML = html;
+        el.querySelectorAll('.df-focus-node').forEach((btn) => {
+            btn.addEventListener('click', () => setFunnelFocus(btn.getAttribute('data-node') || '', ''));
+        });
+    }
+
+    function renderFunnelPathChipCell(chip) {
+        if (!chip) return '<span class="stats-v2-funnel-path-empty">—</span>';
+        const slot = chip.slot || funnelParseToken(chip.token).slot || 1;
+        const color = funnelSlotColor(slot);
+        return '<button type="button" class="stats-v2-funnel-slot-chip df-focus-node" data-node="'
+            + escapeHtml(chip.token || '') + '" title="' + escapeHtml(chip.label || chip.token || '')
+            + '" style="--slot-color:' + color + '">' + escapeHtml(chip.compact || String(slot)) + '</button>';
+    }
+
+    function pathColumnsFromChips(chips) {
+        const cols = {
+            1: null, 2: null, 3: null, 4: null, 5: null,
+            offer: null,
+            exitedAt: null,
+            skipped: {},
+            lastLp: 0,
+        };
+        (chips || []).forEach((c) => {
+            if (c.kind === 'offer') {
+                cols.offer = c;
+                return;
+            }
+            const lvl = c.level || funnelParseToken(c.token).level;
+            if (lvl >= 1 && lvl <= 5) {
+                cols[lvl] = c;
+                cols.lastLp = Math.max(cols.lastLp, lvl);
+            }
+        });
+        if (cols.offer) {
+            // Short-circuit / skip-ahead: L1→Offer (or L2→Offer, etc.) leaves later LP columns empty.
+            // Mark those as skipped — not abandoned Exit.
+            for (let lvl = 1; lvl <= 5; lvl++) {
+                if (!cols[lvl] && (cols.lastLp === 0 || lvl > cols.lastLp)) {
+                    cols.skipped[lvl] = true;
+                }
+            }
+        } else {
+            // Abandoned / unfinished: Exit in the next column after the last visited LP.
+            let last = cols.lastLp;
+            if (last > 0 && last < 5) cols.exitedAt = last + 1;
+            else if (last === 5) cols.exitedAt = 5;
+        }
+        return cols;
+    }
+
+    function renderFunnelPathLevelCell(cols, lvl) {
+        if (cols[lvl]) return renderFunnelPathChipCell(cols[lvl]);
+        if (cols.exitedAt === lvl) {
+            return '<span class="stats-v2-funnel-slot-chip is-exit" title="Did not continue">Exit</span>';
+        }
+        if (cols.skipped && cols.skipped[lvl]) {
+            return '<span class="stats-v2-funnel-slot-chip is-skip" title="Skipped — journey went to an offer without this level">skip</span>';
+        }
+        return '<span class="stats-v2-funnel-path-empty">—</span>';
+    }
+
+    function renderFunnelPathTable(el, paths, opts) {
+        if (!el) return;
+        const rows = paths || [];
+        const limit = opts?.limit || rows.length;
+        const compact = !!opts?.compact;
+        if (!rows.length) {
+            el.innerHTML = '<p class="stats-v2-empty">No path aggregates yet.</p>';
+            return;
+        }
+        if (compact) {
+            let html = '<table class="stats-v2-table"><thead><tr>'
+                + '<th>Path</th><th class="num">Visitors</th><th class="num">Conv</th>'
+                + '<th class="num">CR</th><th class="num">Revenue</th></tr></thead><tbody>';
+            rows.slice(0, limit).forEach((p, idx) => {
+                const cols = pathColumnsFromChips(p.chips);
+                const chipRow = [1, 2, 3, 4, 5].map((lvl) => renderFunnelPathLevelCell(cols, lvl)).join('')
+                    + (cols.offer ? renderFunnelPathChipCell(cols.offer) : '<span class="stats-v2-funnel-path-empty">—</span>');
+                html += '<tr class="' + (idx === 0 && (p.revenue || 0) > 0 ? 'is-top-row' : '') + '">'
+                    + '<td><div class="stats-v2-funnel-path-chiprow">' + chipRow + '</div></td>'
+                    + '<td class="num">' + Number(p.visitors || 0).toLocaleString() + '</td>'
+                    + '<td class="num">' + Number(p.conversions || 0).toLocaleString() + '</td>'
+                    + '<td class="num">' + funnelNull(p.cr, '%') + '</td>'
+                    + '<td class="num">' + fmtMoney(p.revenue || 0) + '</td></tr>';
+            });
+            html += '</tbody></table>';
+            el.innerHTML = html;
+        } else {
+            // Full Paths tab with fixed columns + expand
+            let html = '<div class="stats-v2-funnel-paths-table-wrap"><table class="stats-v2-table stats-v2-funnel-paths-table"><thead><tr>'
+                + '<th></th><th>L1</th><th>L2</th><th>L3</th><th>L4</th><th>L5</th><th>Offer</th>'
+                + '<th class="num">Visits</th><th class="num">Conv.</th><th class="num">CR</th><th class="num">Revenue</th>'
+                + '</tr></thead><tbody>';
+            rows.slice(0, limit).forEach((p, idx) => {
+                const key = String(p.path_key || idx);
+                const open = !!state.funnelExpandedPaths[key];
+                const cols = pathColumnsFromChips(p.chips);
+                const vis = Number(p.visitors || 0);
+                const conv = Number(p.conversions || 0);
+                html += '<tr class="stats-v2-funnel-path-row' + (idx === 0 && Number(p.revenue || 0) > 0 ? ' is-top-row' : '') + '" data-path-key="' + escapeHtml(key) + '">'
+                    + '<td><button type="button" class="btn btn-sm btn-secondary df-path-expand" aria-expanded="' + (open ? 'true' : 'false') + '">'
+                    + (open ? '−' : '+') + '</button></td>';
+                for (let lvl = 1; lvl <= 5; lvl++) {
+                    html += '<td>' + renderFunnelPathLevelCell(cols, lvl) + '</td>';
+                }
+                html += '<td>' + (cols.offer ? renderFunnelPathChipCell(cols.offer) : '<span class="stats-v2-funnel-path-empty">—</span>') + '</td>'
+                    + '<td class="num">' + vis.toLocaleString() + '</td>'
+                    + '<td class="num">' + conv.toLocaleString() + '</td>'
+                    + '<td class="num">' + funnelNull(p.cr, '%') + '</td>'
+                    + '<td class="num is-rev">' + fmtMoney(p.revenue || 0) + '</td></tr>';
+                if (open) {
+                    const hopCount = (p.chips || []).length;
+                    const shortCircuit = !!cols.offer && cols.lastLp > 0 && cols.lastLp < 5;
+                    const note = shortCircuit
+                        ? ('Short path: left after Level ' + cols.lastLp + ' straight to an offer ('
+                            + hopCount + ' hops). Skipped levels are normal for early CTAs.')
+                        : (conv > 0 && conv < vis
+                            ? (conv.toLocaleString() + ' of ' + vis.toLocaleString() + ' path occupants converted — not every visitor on this path.')
+                            : (p.status === 'abandoned'
+                                ? 'Journey ended before an offer (abandoned / unfinished).'
+                                : (p.status === 'offer_reached'
+                                    ? 'Reached an offer with no conversions in this aggregate row.'
+                                    : 'Occupancy aggregate for this exact path key.')));
+                    html += '<tr class="stats-v2-funnel-path-detail"><td colspan="11">'
+                        + '<div class="stats-v2-funnel-path-detail-inner">'
+                        + '<div><strong>Path</strong><br>' + escapeHtml(p.path_label || p.path_key) + '</div>'
+                        + '<div><strong>Offer clicks</strong><br>' + Number(p.offer_clicks || 0).toLocaleString() + '</div>'
+                        + '<div><strong>RPE</strong><br>' + (p.rpe == null ? '—' : fmtMoney(p.rpe)) + '</div>'
+                        + '<div class="muted">' + escapeHtml(note) + '</div>'
+                        + '</div></td></tr>';
+                }
+            });
+            html += '</tbody></table></div>';
+            el.innerHTML = html;
+            el.querySelectorAll('.df-path-expand').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const tr = btn.closest('tr');
+                    const key = tr?.getAttribute('data-path-key') || '';
+                    state.funnelExpandedPaths[key] = !state.funnelExpandedPaths[key];
+                    renderFunnelPathTable(el, paths, opts);
+                });
+            });
+        }
+        el.querySelectorAll('.df-focus-node').forEach((btn) => {
+            btn.addEventListener('click', () => setFunnelFocus(btn.getAttribute('data-node') || '', ''));
+        });
+    }
+
+    function renderFunnelEdges(edges) {
+        const el = document.getElementById('stats-v2-funnel-edges');
+        if (!el) return;
+        const rows = (edges || []).slice(0, 40);
+        if (!rows.length) {
+            el.innerHTML = '<p class="stats-v2-empty">No observed transitions yet.</p>';
+            return;
+        }
+        let html = '<table class="stats-v2-table"><thead><tr>'
+            + '<th>From</th><th>To</th><th class="num">Journeys</th><th class="num">Conv</th><th class="num">Revenue</th>'
+            + '</tr></thead><tbody>';
+        rows.forEach((e) => {
+            html += '<tr>'
+                + '<td><button type="button" class="btn btn-sm btn-outline df-focus-edge" data-edge="' + escapeHtml(e.id || '') + '">'
+                + escapeHtml(e.source_label || e.source) + '</button></td>'
+                + '<td>' + escapeHtml(e.target_label || e.target) + '</td>'
+                + '<td class="num">' + Number(e.transitions || 0).toLocaleString() + '</td>'
+                + '<td class="num">' + Number(e.conversions || 0).toLocaleString() + '</td>'
+                + '<td class="num">' + fmtMoney(e.revenue || 0) + '</td>'
+                + '</tr>';
+        });
+        html += '</tbody></table>';
+        el.innerHTML = html;
+        el.querySelectorAll('.df-focus-edge').forEach((btn) => {
+            btn.addEventListener('click', () => setFunnelFocus('', btn.getAttribute('data-edge') || ''));
+        });
+    }
+
+    function renderFunnelMatrixSelect(cell) {
+        const el = document.getElementById('stats-v2-funnel-matrix-select');
+        if (!el) return;
+        if (!cell) {
+            el.className = 'stats-v2-funnel-matrix-select muted';
+            el.textContent = 'Select a cell for details.';
+            return;
+        }
+        el.className = 'stats-v2-funnel-matrix-select';
+        const cont = cell.continuation_rate != null
+            ? cell.continuation_rate
+            : (cell.entries > 0 && cell.continues != null
+                ? Math.round(1000 * cell.continues / cell.entries) / 10
+                : null);
+        el.innerHTML = '<strong>' + escapeHtml(cell.name || cell.token) + '</strong>'
+            + '<div class="stats-v2-funnel-matrix-select-metrics">'
+            + '<span><em>Entries</em> ' + Number(cell.entries || 0).toLocaleString() + '</span>'
+            + '<span><em>Continuation</em> ' + funnelNull(cont, '%') + '</span>'
+            + '<span><em>Visitors lost (approx.)</em> ' + Number(cell.drop_off || 0).toLocaleString() + '</span>'
+            + '<span><em>Downstream CR</em> ' + funnelNull(cell.downstream_cr, '%') + '</span>'
+            + '<span><em>Downstream revenue</em> ' + fmtMoney(cell.downstream_revenue || 0) + '</span>'
+            + '</div>';
+    }
+
+    function renderFunnelMatrix(matrix) {
+        const el = document.getElementById('stats-v2-funnel-matrix');
+        const legend = document.getElementById('stats-v2-funnel-matrix-legend');
+        if (!el) return;
+        const metric = state.funnelMatrixMetric || 'drop_off_pct';
+        if (legend) {
+            legend.innerHTML = metric === 'drop_off_pct'
+                ? '<span class="is-low">Low loss</span><span class="is-moderate">Moderate</span>'
+                    + '<span class="is-high">High</span><span class="is-critical">Critical</span>'
+                    + '<span class="is-low-sample">Low sample</span><span class="is-empty">No data</span>'
+                : '<span class="muted">Color scale applies to drop-off %. Other metrics show values only.</span>';
+        }
+        let html = '<div class="stats-v2-funnel-heatmap" role="grid">';
+        html += '<div class="stats-v2-funnel-heatmap-corner"></div>';
+        for (let level = 1; level <= 5; level++) html += '<div class="stats-v2-funnel-heatmap-h">L' + level + '</div>';
+        for (let slot = 1; slot <= 5; slot++) {
+            html += '<div class="stats-v2-funnel-heatmap-h">S' + slot + '</div>';
+            for (let level = 1; level <= 5; level++) {
+                const cell = matrix?.[level]?.[slot] || null;
+                if (!cell) {
+                    html += '<div class="stats-v2-funnel-heatmap-cell is-empty" role="gridcell">—</div>';
+                    continue;
+                }
+                let display = '—';
+                let sub = Number(cell.entries || 0).toLocaleString() + ' in';
+                let raw = null;
+                if (metric === 'entries') {
+                    raw = cell.entries;
+                    display = Number(cell.entries || 0).toLocaleString();
+                    sub = funnelNull(cell.drop_off_pct, '% drop');
+                } else if (metric === 'continuation_rate') {
+                    raw = cell.continuation_rate;
+                    display = funnelNull(cell.continuation_rate, '%');
+                } else if (metric === 'downstream_cr') {
+                    raw = cell.downstream_cr;
+                    display = funnelNull(cell.downstream_cr, '%');
+                } else if (metric === 'downstream_revenue') {
+                    raw = cell.downstream_revenue;
+                    display = fmtMoney(cell.downstream_revenue || 0);
+                } else if (metric === 'rpe') {
+                    raw = cell.rpe;
+                    display = cell.rpe == null ? '—' : fmtMoney(cell.rpe);
+                } else {
+                    raw = cell.drop_off_pct;
+                    display = funnelNull(cell.drop_off_pct, '%');
+                }
+                const sev = metric === 'drop_off_pct' ? dropSeverityClass(raw, cell.entries) : '';
+                const selected = state.funnelMatrixSelection === cell.token ? ' is-selected' : '';
+                const lowSampleNote = (Number(cell.entries || 0) > 0 && Number(cell.entries) < FUNNEL_LOW_SAMPLE)
+                    ? '<small>Low sample</small>' : '';
+                html += '<button type="button" class="stats-v2-funnel-heatmap-cell ' + sev + selected
+                    + '" role="gridcell" data-node="' + escapeHtml(cell.token || '') + '" title="'
+                    + escapeHtml(cell.name || '') + '">'
+                    + '<strong>' + escapeHtml(display) + '</strong>'
+                    + '<span>' + escapeHtml(sub) + '</span>' + lowSampleNote + '</button>';
+            }
+        }
+        html += '</div>';
+        el.innerHTML = html;
+        el.querySelectorAll('[data-node]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const token = btn.getAttribute('data-node') || '';
+                const p = funnelParseToken(token);
+                const cell = matrix?.[p.level]?.[p.slot] || null;
+                state.funnelMatrixSelection = token;
+                renderFunnelMatrixSelect(cell);
+                setFunnelFocus(token, '');
+            });
+        });
+        if (state.funnelMatrixSelection) {
+            const p = funnelParseToken(state.funnelMatrixSelection);
+            renderFunnelMatrixSelect(matrix?.[p.level]?.[p.slot] || null);
+        }
+    }
+
+    function renderFunnelSteps(steps) {
+        const el = document.getElementById('stats-v2-funnel-steps');
+        if (!el) return;
+        const rows = steps || [];
+        if (!rows.length) {
+            el.innerHTML = '<p class="stats-v2-empty">No steps yet.</p>';
+            return;
+        }
+        let html = '<table class="stats-v2-table"><thead><tr>'
+            + '<th>Node</th><th class="num">Entries</th><th class="num">Continued</th><th class="num">Drop-off</th>'
+            + '<th class="num">Offer clicks</th><th class="num">Conv</th><th class="num">Revenue</th><th class="num">Downstream CR</th>'
+            + '</tr></thead><tbody>';
+        rows.forEach((s) => {
+            const isOffer = !!s.terminal || Number(s.level) === 0;
+            const dropCell = isOffer
+                ? '<span class="muted">Terminal</span>'
+                : (Number(s.drop_off || 0).toLocaleString() + ' (' + funnelNull(s.drop_off_pct, '%') + ')');
+            html += '<tr>'
+                + '<td><button type="button" class="btn btn-sm btn-outline df-focus-node" data-node="' + escapeHtml(s.token || '') + '">'
+                + escapeHtml(s.name || s.token) + '</button></td>'
+                + '<td class="num">' + Number(s.entries || 0).toLocaleString() + '</td>'
+                + '<td class="num">' + (isOffer ? '—' : Number(s.continues || 0).toLocaleString()) + '</td>'
+                + '<td class="num">' + dropCell + '</td>'
+                + '<td class="num">' + Number(s.offer_clicks || 0).toLocaleString() + '</td>'
+                + '<td class="num">' + Number(s.conversions || 0).toLocaleString() + '</td>'
+                + '<td class="num">' + fmtMoney(isOffer ? (s.revenue || 0) : (s.downstream_revenue || 0)) + '</td>'
+                + '<td class="num">' + (isOffer ? funnelNull(s.cr, '%') : funnelNull(s.downstream_cr, '%')) + '</td>'
+                + '</tr>';
+        });
+        html += '</tbody></table>';
+        el.innerHTML = html;
+        el.querySelectorAll('.df-focus-node').forEach((btn) => {
+            btn.addEventListener('click', () => setFunnelFocus(btn.getAttribute('data-node') || '', ''));
+        });
+    }
+
+    function renderFunnelPathsPager(meta) {
+        const el = document.getElementById('stats-v2-funnel-paths-pager');
+        if (!el) return;
+        const total = Number(meta?.total || 0);
+        const page = Number(meta?.page || 1);
+        const per = Number(meta?.per_page || 50);
+        const pages = Math.max(1, Math.ceil(total / per));
+        el.innerHTML = '<span>Page ' + page + ' of ' + pages + ' (' + total + ' paths)</span>'
+            + '<span class="stats-v2-funnel-pager-btns">'
+            + '<button type="button" class="btn btn-sm btn-secondary" id="stats-v2-funnel-path-prev"' + (page <= 1 ? ' disabled' : '') + '>Prev</button>'
+            + '<button type="button" class="btn btn-sm btn-secondary" id="stats-v2-funnel-path-next"' + (page >= pages ? ' disabled' : '') + '>Next</button>'
+            + '</span>';
+        document.getElementById('stats-v2-funnel-path-prev')?.addEventListener('click', () => {
+            state.funnelPathPage = Math.max(1, page - 1);
+            loadFunnelReport();
+        });
+        document.getElementById('stats-v2-funnel-path-next')?.addEventListener('click', () => {
+            state.funnelPathPage = page + 1;
+            loadFunnelReport();
+        });
+    }
+
+    function ensureFunnelEcharts() {
+        if (window.echarts) return Promise.resolve(window.echarts);
+        if (funnelEchartsLoading) return funnelEchartsLoading;
+        funnelEchartsLoading = new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = 'https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js';
+            s.async = true;
+            s.onload = () => resolve(window.echarts);
+            s.onerror = () => reject(new Error('Could not load flow chart library'));
+            document.head.appendChild(s);
+        });
+        return funnelEchartsLoading;
+    }
+
+    function funnelTokenSlot(token, nodeMap) {
+        const p = funnelParseToken(token);
+        if (p.kind === 'exit') return 'exit';
+        if (p.slot) return p.slot;
+        const n = nodeMap?.[token];
+        return Number(n?.slot || 0) || 0;
+    }
+
+    function funnelLinkTouchesSlot(link, slot, nodeMap) {
+        if (!slot) return true;
+        const src = funnelTokenSlot(link.source, nodeMap);
+        const tgt = funnelTokenSlot(link.target, nodeMap);
+        if (slot === 'exit') return src === 'exit' || tgt === 'exit' || !!link.isExit;
+        return src === slot || tgt === slot;
+    }
+
+    function applyFunnelSankeyVolumeFilter(links, volumeMode) {
+        if (!links.length || volumeMode === 'all') return links.slice();
+        const sorted = links.slice().sort((a, b) => b.value - a.value);
+        const total = sorted.reduce((sum, l) => sum + l.value, 0) || 1;
+        if (volumeMode === 'major') {
+            const keep = new Set();
+            let acc = 0;
+            for (const l of sorted) {
+                keep.add(l);
+                acc += l.value;
+                if (acc >= total * 0.8) break;
+            }
+            // Always keep at least the top link.
+            if (!keep.size && sorted[0]) keep.add(sorted[0]);
+            return links.filter((l) => keep.has(l));
+        }
+        // hide_thin: drop ribbons under 2% of total (min floor so tiny charts still filter).
+        const floor = Math.max(total * 0.02, 0.0001);
+        const kept = links.filter((l) => l.value >= floor);
+        return kept.length ? kept : sorted.slice(0, Math.min(8, sorted.length));
+    }
+
+    function syncFunnelSankeyControls() {
+        const hideExits = !!state.funnelSankeyHideExits;
+        const hideBtn = document.getElementById('stats-v2-funnel-hide-exits');
+        if (hideBtn) {
+            hideBtn.classList.toggle('active', hideExits);
+            hideBtn.setAttribute('aria-pressed', hideExits ? 'true' : 'false');
+        }
+        document.querySelectorAll('[data-funnel-sankey-volume]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.funnelSankeyVolume === (state.funnelSankeyVolume || 'hide_thin'));
+        });
+        const slot = Number(state.funnelSankeySlot || 0);
+        document.querySelectorAll('.stats-v2-funnel-slot-legend [data-slot]').forEach((btn) => {
+            const key = btn.getAttribute('data-slot');
+            if (key === 'exit') {
+                // Muted/struck = exits currently hidden from the chart.
+                btn.classList.toggle('is-muted', hideExits);
+                btn.classList.toggle('is-active', !hideExits);
+                btn.setAttribute('aria-pressed', hideExits ? 'false' : 'true');
+                btn.title = hideExits ? 'Show exit ribbons' : 'Hide exit ribbons';
+                return;
+            }
+            const n = parseInt(key, 10);
+            const on = slot > 0 && n === slot;
+            btn.classList.toggle('is-active', on);
+            btn.classList.toggle('is-muted', slot > 0 && !on);
+            btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        const help = document.getElementById('stats-v2-funnel-flow-help');
+        if (help) {
+            const bits = [];
+            if (hideExits) bits.push('exits hidden');
+            if ((state.funnelSankeyVolume || 'hide_thin') === 'hide_thin') bits.push('thin ribbons hidden');
+            if ((state.funnelSankeyVolume || '') === 'major') bits.push('major paths only');
+            if (slot > 0) bits.push('Slot ' + slot + ' only');
+            help.textContent = bits.length
+                ? ('Showing filtered flow (' + bits.join(', ') + '). Click a node/connection to focus journeys. Clear focus restores the full path list.')
+                : 'Click a node or connection to filter paths. Use Hide exits / Hide thin / slot chips to declutter. Labels show level + LP (e.g. L2 · LP 1).';
+        }
+    }
+
+    async function renderFunnelSankey(data) {
+        const host = document.getElementById('stats-v2-funnel-sankey');
+        if (!host || state.funnelView !== 'flow') return;
+        syncFunnelSankeyControls();
+        const edges = data?.edges || [];
+        const nodes = data?.nodes || [];
+        const steps = data?.steps || [];
+        if (!edges.length && !nodes.length) {
+            host.hidden = true;
+            return;
+        }
+        if (window.matchMedia && window.matchMedia('(max-width: 767px)').matches) {
+            host.hidden = true;
+            return;
+        }
+        try {
+            const echarts = await ensureFunnelEcharts();
+            host.hidden = false;
+            const mode = state.funnelSankeyMode || 'visitors';
+            const hideExits = !!state.funnelSankeyHideExits;
+            const volumeMode = state.funnelSankeyVolume || 'hide_thin';
+            const slotFilter = Number(state.funnelSankeySlot || 0);
+            const nodeMap = {};
+            nodes.forEach((n) => { nodeMap[n.id] = n; });
+            steps.forEach((s) => {
+                const id = s.token;
+                if (!id) return;
+                if (!nodeMap[id]) nodeMap[id] = s;
+                else Object.assign(nodeMap[id], s);
+            });
+
+            let sankeyLinks = [];
+            edges.forEach((e) => {
+                let value = Number(e.transitions || 0);
+                if (mode === 'conversions') value = Number(e.conversions || 0);
+                if (mode === 'revenue') value = Number(e.revenue || 0);
+                if (value <= 0) return;
+                sankeyLinks.push({
+                    source: e.source,
+                    target: e.target,
+                    value: Math.max(0.0001, value),
+                    conversions: Number(e.conversions || 0),
+                    revenue: Number(e.revenue || 0),
+                    transitions: Number(e.transitions || 0),
+                });
+            });
+
+            // Synthetic exit links from step drop-off (visitors mode only — cleanest meaning).
+            if (mode === 'visitors' && !hideExits) {
+                steps.forEach((s) => {
+                    const lvl = Number(s.level || 0);
+                    if (lvl < 1 || lvl > 5) return;
+                    const drop = Number(s.drop_off || 0);
+                    if (drop <= 0 || !s.token) return;
+                    const exitId = 'x:' + lvl;
+                    nodeMap[exitId] = nodeMap[exitId] || {
+                        id: exitId,
+                        name: 'Did not continue',
+                        level: lvl,
+                        slot: 0,
+                        terminal: true,
+                    };
+                    sankeyLinks.push({
+                        source: s.token,
+                        target: exitId,
+                        value: drop,
+                        conversions: 0,
+                        revenue: 0,
+                        transitions: drop,
+                        isExit: true,
+                    });
+                });
+            } else if (hideExits) {
+                sankeyLinks = sankeyLinks.filter((l) => !l.isExit
+                    && !String(l.source).startsWith('x:')
+                    && !String(l.target).startsWith('x:'));
+            }
+
+            if (slotFilter > 0) {
+                sankeyLinks = sankeyLinks.filter((l) => funnelLinkTouchesSlot(l, slotFilter, nodeMap));
+            }
+
+            sankeyLinks = applyFunnelSankeyVolumeFilter(sankeyLinks, volumeMode);
+
+            const used = new Set();
+            sankeyLinks.forEach((l) => {
+                used.add(l.source);
+                used.add(l.target);
+            });
+
+            const totalValue = sankeyLinks.reduce((sum, l) => sum + l.value, 0) || 1;
+            // Focus already filters via API — keep remaining ribbons vivid; hover uses adjacency blur.
+            const baseOpacity = (funnelNodePrefix || state.funnelEdge) ? 0.62 : 0.45;
+            const theme = funnelThemeTokens();
+            const exitColor = theme.exit;
+
+            const sankeyNodes = [...used].map((id) => {
+                const n = nodeMap[id] || { id };
+                const p = funnelParseToken(id);
+                const depth = p.kind === 'offer' ? 5 : (p.kind === 'exit' ? Math.min(5, Math.max(1, p.level)) : Math.max(0, (p.level || 1) - 1));
+                const baseColor = p.kind === 'exit'
+                    ? exitColor
+                    : funnelSlotColor(p.slot || n.slot || 1);
+                return {
+                    name: id,
+                    depth,
+                    displayName: funnelCompactLabel(id, n),
+                    fullName: n.name || id,
+                    itemStyle: {
+                        color: funnelPastelColor(baseColor, null, theme.dark ? 0.38 : 0.2),
+                        borderColor: baseColor,
+                        borderWidth: 1.5,
+                    },
+                    label: {
+                        formatter: funnelCompactLabel(id, n),
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: theme.text,
+                    },
+                    entries: Number(n.entries || n.offer_clicks || 0),
+                };
+            });
+
+            // Stable slot order within each column
+            sankeyNodes.sort((a, b) => {
+                if (a.depth !== b.depth) return a.depth - b.depth;
+                const pa = funnelParseToken(a.name);
+                const pb = funnelParseToken(b.name);
+                if (pa.kind !== pb.kind) return pa.kind === 'exit' ? 1 : (pb.kind === 'exit' ? -1 : 0);
+                return (pa.slot || 0) - (pb.slot || 0);
+            });
+
+            const labelById = Object.fromEntries(sankeyNodes.map((n) => [n.name, n.displayName]));
+            const styledLinks = sankeyLinks.map((l) => {
+                const share = l.value / totalValue;
+                const showPct = share >= 0.08;
+                return {
+                    ...l,
+                    lineStyle: {
+                        color: 'gradient',
+                        opacity: baseOpacity,
+                        curveness: 0.45,
+                    },
+                    edgeLabel: showPct
+                        ? {
+                            show: true,
+                            formatter: Math.round(share * 100) + '%',
+                            fontSize: 10,
+                            color: theme.muted,
+                        }
+                        : { show: false },
+                };
+            });
+
+            if (!funnelSankeyChart) {
+                funnelSankeyChart = echarts.init(host);
+            }
+            host.style.backgroundColor = theme.surface;
+            funnelSankeyChart.setOption({
+                backgroundColor: theme.surface,
+                tooltip: {
+                    trigger: 'item',
+                    backgroundColor: theme.surface,
+                    borderColor: theme.border,
+                    textStyle: { color: theme.text },
+                    formatter: (info) => {
+                        if (info.dataType === 'edge') {
+                            const src = labelById[info.data.source] || info.data.source;
+                            const tgt = labelById[info.data.target] || info.data.target;
+                            const share = Math.round((Number(info.data.value || 0) / totalValue) * 100);
+                            return (src + ' → ' + tgt
+                                + '<br>Share: ' + share + '%'
+                                + '<br>Visitors: ' + Number(info.data.transitions || info.data.value).toLocaleString()
+                                + '<br>Conv: ' + Number(info.data.conversions || 0).toLocaleString()
+                                + '<br>Revenue: ' + fmtMoney(info.data.revenue || 0));
+                        }
+                        const n = sankeyNodes.find((x) => x.name === info.name);
+                        const title = n?.displayName || info.name;
+                        const sub = n?.fullName && n.fullName !== title ? ('<br>' + n.fullName) : '';
+                        return title + sub
+                            + '<br>Entries: ' + Number(n?.entries || 0).toLocaleString();
+                    },
+                },
+                series: [{
+                    type: 'sankey',
+                    data: sankeyNodes.map((n) => ({
+                        name: n.name,
+                        depth: n.depth,
+                        itemStyle: n.itemStyle,
+                        label: n.label,
+                    })),
+                    links: styledLinks,
+                    emphasis: { focus: 'adjacency', lineStyle: { opacity: 0.85 } },
+                    blur: { itemStyle: { opacity: 0.1 }, lineStyle: { opacity: 0.04 } },
+                    lineStyle: { color: 'gradient', curveness: 0.5, opacity: Math.min(0.55, baseOpacity + 0.08) },
+                    edgeLabel: { show: true },
+                    nodeAlign: 'justify',
+                    nodeWidth: 64,
+                    nodeGap: 14,
+                    layoutIterations: 40,
+                    left: 8,
+                    right: 8,
+                    top: 8,
+                    bottom: 8,
+                }],
+            }, true);
+            funnelSankeyChart.off('click');
+            funnelSankeyChart.on('click', (params) => {
+                if (!params || (params.componentType !== 'series' && !params.dataType)) {
+                    if (funnelNodePrefix || state.funnelEdge) clearFunnelFocus();
+                    return;
+                }
+                if (params.dataType === 'edge' && params.data) {
+                    if (params.data.isExit || String(params.data.target).startsWith('x:')) {
+                        setFunnelFocus(String(params.data.source), '');
+                        return;
+                    }
+                    setFunnelFocus('', String(params.data.source) + '>' + String(params.data.target));
+                } else if (params.name && !String(params.name).startsWith('x:')) {
+                    setFunnelFocus(String(params.name), '');
+                }
+            });
+            try { funnelSankeyChart.resize(); } catch (e) { /* ignore */ }
+        } catch (err) {
+            console.error('[Campaign Stats] funnel sankey', err);
+            host.hidden = true;
+        }
+    }
+
+    async function loadFunnelReport() {
+        const kpiEl = document.getElementById('stats-v2-funnel-kpi');
+        if (!kpiEl) return;
+        if (selectedCampaignFlowType() !== 'DeepFunnel') return;
+        const seq = ++funnelLoadSeq;
+        const focusNode = funnelNodePrefix;
+        const focusEdge = state.funnelEdge;
+
+        const nodeLabel = document.getElementById('stats-v2-funnel-node-label');
+        if (nodeLabel) {
+            nodeLabel.textContent = funnelFocusLabelText(focusNode, focusEdge);
+        }
+        syncFunnelCampaignLabel();
+        syncFunnelFocusClearButtons();
+
+        document.querySelectorAll('.stats-v2-funnel-mode-btn').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.funnelSankeyMode === (state.funnelSankeyMode || 'visitors'));
+        });
+        document.querySelectorAll('.stats-v2-funnel-path-filter').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.pathFilter === (state.funnelPathFilter || 'all'));
+        });
 
         const params = {
             action: 'funnel',
             campaign_id: state.campaignId,
             date_from: state.dateFrom,
             date_to: state.dateTo,
+            path_page: state.funnelPathPage || 1,
+            path_per_page: 50,
+            path_sort: state.funnelPathSort || 'revenue',
+            path_order: 'desc',
+            hide_zero: state.funnelHideZero ? '1' : '0',
+            path_status: state.funnelPathFilter || 'all',
         };
-        if (funnelNodePrefix) {
-            params.node = funnelNodePrefix;
-        }
+        if (focusNode) params.node = focusNode;
+        if (focusEdge) params.edge = focusEdge;
 
         try {
             const data = (await fetchJson(params)) || {};
+            if (seq !== funnelLoadSeq) return;
             if (data.error) {
-                levelsEl.innerHTML = '<span style="color:#c62828;">' + escapeHtml(data.error) + '</span>';
+                kpiEl.innerHTML = '<span class="stats-v2-funnel-error">' + escapeHtml(data.error) + '</span>';
                 return;
             }
-
-            const levels = data.levels || [];
-            levelsEl.innerHTML = levels.map((lv) => {
-                const label = escapeHtml(lv.label || ('Level ' + lv.level));
-                return '<button type="button" class="btn btn-sm btn-secondary df-level-chip" data-level="' + escapeHtml(lv.level) + '" style="text-align:left;">'
-                    + '<strong>' + label + '</strong><br>'
-                    + '<span style="font-size:11px;">' + (lv.entries || 0) + ' in · ' + (lv.drop_off_pct || 0) + '% drop-off</span>'
-                    + '</button>';
-            }).join('') || '<span style="color:#888;">No funnel step data in this range.</span>';
-
-            levelsEl.querySelectorAll('.df-level-chip').forEach((btn) => {
-                btn.addEventListener('click', () => {
-                    const level = btn.getAttribute('data-level');
-                    funnelNodePrefix = level === '0' ? 'o:' : (level + ':');
-                    loadFunnelReport();
-                });
-            });
-
-            const steps = data.steps || [];
-            let stepsHtml = '<table class="stats-v2-table" style="width:100%;font-size:13px;"><thead><tr>'
-                + '<th>Node</th><th>Entries</th><th>Continued</th><th>Drop-off</th><th>Offer clicks</th><th>Conv</th><th>Revenue</th>'
-                + '</tr></thead><tbody>';
-            steps.forEach((s) => {
-                const level = parseInt(s.level, 10);
-                const slot = parseInt(s.slot, 10);
-                const name = level === 0
-                    ? ('Offer slot ' + slot + (s.offer_name ? ' · ' + s.offer_name : ''))
-                    : ('L' + level + ' slot ' + slot + (s.landing_page_name ? ' · ' + s.landing_page_name : ''));
-                const nodeKey = level === 0 ? ('o:' + slot) : (level + ':' + slot);
-                stepsHtml += '<tr>'
-                    + '<td><button type="button" class="btn btn-sm btn-outline df-step-chip" data-node="' + escapeHtml(nodeKey) + '">' + escapeHtml(name) + '</button></td>'
-                    + '<td>' + (s.entries || 0) + '</td>'
-                    + '<td>' + (s.continues || 0) + '</td>'
-                    + '<td>' + (s.drop_off || 0) + ' (' + (s.drop_off_pct || 0) + '%)</td>'
-                    + '<td>' + (s.offer_clicks || 0) + '</td>'
-                    + '<td>' + (s.conversions || 0) + '</td>'
-                    + '<td>' + fmtMoney(s.revenue || 0) + '</td>'
-                    + '</tr>';
-            });
-            stepsHtml += '</tbody></table>';
-            stepsEl.innerHTML = steps.length ? stepsHtml : '<p style="color:#888;">No steps yet.</p>';
-            stepsEl.querySelectorAll('.df-step-chip').forEach((btn) => {
-                btn.addEventListener('click', () => {
-                    funnelNodePrefix = btn.getAttribute('data-node') || '';
-                    loadFunnelReport();
-                });
-            });
-
-            if (nodeLabel) {
-                nodeLabel.textContent = funnelNodePrefix
-                    ? ('Paths containing node “' + funnelNodePrefix + '”.')
-                    : 'Showing all paths for the date range.';
-            }
-
-            const paths = data.paths || [];
-            let pathsHtml = '<table class="stats-v2-table" style="width:100%;font-size:13px;"><thead><tr>'
-                + '<th>Path</th><th>Visitors</th><th>Offer clicks</th><th>Conv</th><th>CR</th><th>Revenue</th>'
-                + '</tr></thead><tbody>';
-            paths.forEach((p) => {
-                pathsHtml += '<tr>'
-                    + '<td>' + escapeHtml(p.path_label || p.path_key) + '</td>'
-                    + '<td>' + (p.visitors || 0) + '</td>'
-                    + '<td>' + (p.offer_clicks || 0) + '</td>'
-                    + '<td>' + (p.conversions || 0) + '</td>'
-                    + '<td>' + (p.cr || 0) + '%</td>'
-                    + '<td>' + fmtMoney(p.revenue || 0) + '</td>'
-                    + '</tr>';
-            });
-            pathsHtml += '</tbody></table>';
-            pathsEl.innerHTML = paths.length ? pathsHtml : '<p style="color:#888;">No path aggregates yet.</p>';
+            state.funnelData = data;
+            renderFunnelKpis(data.totals);
+            renderFunnelInsights(data);
+            renderFunnelRetention(data.levels, data.totals);
+            renderFunnelMiniBars(data);
+            renderFunnelOffers(data.offers);
+            renderFunnelPathTable(document.getElementById('stats-v2-funnel-top-paths'), data.paths, { limit: 8, compact: true });
+            renderFunnelEdges(data.edges);
+            renderFunnelMatrix(data.matrix);
+            renderFunnelSteps(data.steps);
+            renderFunnelPathTable(document.getElementById('stats-v2-funnel-paths'), data.paths, { compact: false });
+            renderFunnelPathsPager(data.paths_meta);
+            setFunnelView(state.funnelView || 'flow');
+            await renderFunnelSankey(data);
         } catch (err) {
+            if (seq !== funnelLoadSeq) return;
             if (!isAbortError(err)) {
-                levelsEl.innerHTML = '<span style="color:#c62828;">' + escapeHtml(err.message || 'Failed to load funnel') + '</span>';
+                kpiEl.innerHTML = '<span class="stats-v2-funnel-error">' + escapeHtml(err.message || 'Failed to load funnel') + '</span>';
             }
         }
     }
@@ -2561,6 +3947,16 @@
         savePrefs();
         document.querySelectorAll('.stats-v2-tab').forEach((el) => el.classList.toggle('active', el.dataset.tab === tab));
         document.querySelectorAll('.stats-v2-panel').forEach((el) => el.classList.toggle('active', el.dataset.panel === tab));
+        // Funnel has its own Add-on metrics — hide the shared campaign KPI strip there.
+        // Also toggle page class: .stats-v2-kpi-row { display:grid } overrides UA [hidden].
+        const onFunnel = tab === 'funnel';
+        const kpiRow = document.getElementById('stats-v2-kpi');
+        if (kpiRow) {
+            kpiRow.hidden = onFunnel;
+            kpiRow.setAttribute('aria-hidden', onFunnel ? 'true' : 'false');
+            kpiRow.classList.toggle('is-hidden-on-funnel', onFunnel);
+        }
+        document.querySelector('.stats-v2-page')?.classList.toggle('is-funnel-tab', onFunnel);
         if (tab === 'chart') {
             loadChartInsights(false);
         }
@@ -2753,12 +4149,182 @@
         tab.addEventListener('click', () => setTab(tab.dataset.tab));
     });
 
-    document.getElementById('stats-v2-funnel-clear-node')?.addEventListener('click', () => {
-        funnelNodePrefix = '';
-        if (state.tab === 'funnel') {
-            loadFunnelReport();
+    document.querySelectorAll('[data-funnel-clear-focus]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            clearFunnelFocus();
+        });
+    });
+    syncFunnelFocusClearButtons();
+
+    document.getElementById('stats-v2-funnel-insight-more')?.addEventListener('click', () => {
+        const wrap = document.getElementById('stats-v2-funnel-insights-wrap');
+        const extra = document.getElementById('stats-v2-funnel-insights-extra');
+        const more = document.getElementById('stats-v2-funnel-insight-more');
+        if (!wrap) return;
+        const open = !wrap.classList.contains('is-expanded');
+        wrap.classList.toggle('is-expanded', open);
+        if (extra) {
+            if (open) {
+                const cards = state.funnelInsightCards || [];
+                const leftover = cards.slice(4);
+                extra.hidden = leftover.length === 0;
+                extra.innerHTML = leftover.map((c) => funnelInsightCardHtml(c)).join('');
+                bindFunnelInsightClicks(extra);
+            } else {
+                extra.hidden = true;
+                extra.innerHTML = '';
+            }
+        }
+        if (more) {
+            more.setAttribute('aria-expanded', open ? 'true' : 'false');
+            more.textContent = open ? 'Hide extra insights' : 'View all insights →';
         }
     });
+
+    document.getElementById('stats-v2-funnel-filter-toggle')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const panel = document.getElementById('stats-v2-funnel-filter-panel');
+        const toggle = document.getElementById('stats-v2-funnel-filter-toggle');
+        if (!panel) return;
+        const open = panel.hidden;
+        panel.hidden = !open;
+        toggle?.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    document.addEventListener('click', (e) => {
+        const menu = document.querySelector('.stats-v2-funnel-filter-menu');
+        const panel = document.getElementById('stats-v2-funnel-filter-panel');
+        const toggle = document.getElementById('stats-v2-funnel-filter-toggle');
+        if (!menu || !panel || panel.hidden) return;
+        if (menu.contains(e.target)) return;
+        panel.hidden = true;
+        toggle?.setAttribute('aria-expanded', 'false');
+    });
+
+    document.querySelectorAll('[data-funnel-open-details]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const key = btn.getAttribute('data-funnel-open-details');
+            const el = document.getElementById(
+                key === 'edges' ? 'stats-v2-funnel-details-edges' : 'stats-v2-funnel-details-offers-paths'
+            );
+            if (!el) return;
+            el.open = true;
+            el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+    });
+
+    document.querySelectorAll('.stats-v2-funnel-subtab').forEach((btn) => {
+        btn.addEventListener('click', () => setFunnelView(btn.dataset.funnelView || 'flow'));
+    });
+
+    document.getElementById('stats-v2-funnel-matrix-metric')?.addEventListener('change', (e) => {
+        state.funnelMatrixMetric = e.target.value || 'drop_off_pct';
+        savePrefs();
+        renderFunnelMatrix(state.funnelData?.matrix);
+    });
+
+    document.getElementById('stats-v2-funnel-path-sort')?.addEventListener('change', (e) => {
+        state.funnelPathSort = e.target.value || 'revenue';
+        state.funnelPathPage = 1;
+        savePrefs();
+        if (state.tab === 'funnel') loadFunnelReport();
+    });
+
+    document.getElementById('stats-v2-funnel-hide-zero')?.addEventListener('change', (e) => {
+        state.funnelHideZero = !!e.target.checked;
+        state.funnelPathPage = 1;
+        savePrefs();
+        if (state.tab === 'funnel') loadFunnelReport();
+    });
+
+    document.querySelectorAll('[data-funnel-sankey-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            state.funnelSankeyMode = btn.dataset.funnelSankeyMode || 'visitors';
+            savePrefs();
+            document.querySelectorAll('[data-funnel-sankey-mode]').forEach((b) => {
+                b.classList.toggle('active', b === btn);
+            });
+            renderFunnelSankey(state.funnelData);
+        });
+    });
+
+    document.getElementById('stats-v2-funnel-hide-exits')?.addEventListener('click', () => {
+        state.funnelSankeyHideExits = !state.funnelSankeyHideExits;
+        savePrefs();
+        renderFunnelSankey(state.funnelData);
+    });
+
+    document.querySelectorAll('[data-funnel-sankey-volume]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            state.funnelSankeyVolume = btn.dataset.funnelSankeyVolume || 'hide_thin';
+            savePrefs();
+            renderFunnelSankey(state.funnelData);
+        });
+    });
+
+    document.querySelectorAll('.stats-v2-funnel-slot-legend [data-slot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const key = btn.getAttribute('data-slot');
+            if (key === 'exit') {
+                state.funnelSankeyHideExits = !state.funnelSankeyHideExits;
+                savePrefs();
+                renderFunnelSankey(state.funnelData);
+                return;
+            }
+            const n = parseInt(key, 10) || 0;
+            state.funnelSankeySlot = (state.funnelSankeySlot === n) ? 0 : n;
+            savePrefs();
+            renderFunnelSankey(state.funnelData);
+        });
+    });
+
+    document.querySelectorAll('[data-path-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            state.funnelPathFilter = btn.dataset.pathFilter || 'all';
+            state.funnelPathPage = 1;
+            savePrefs();
+            document.querySelectorAll('[data-path-filter]').forEach((b) => {
+                b.classList.toggle('active', b === btn);
+            });
+            if (state.tab === 'funnel') loadFunnelReport();
+        });
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        if (state.tab !== 'funnel') return;
+        if (funnelNodePrefix || state.funnelEdge) {
+            clearFunnelFocus();
+            return;
+        }
+        if (state.funnelSankeySlot) {
+            state.funnelSankeySlot = 0;
+            savePrefs();
+            renderFunnelSankey(state.funnelData);
+        }
+    });
+
+    window.addEventListener('kuma-theme-change', () => {
+        if (state.tab !== 'funnel' || state.funnelView !== 'flow') return;
+        if (state.funnelData) renderFunnelSankey(state.funnelData);
+    });
+
+    // Sync control defaults from prefs
+    const matrixMetricSel = document.getElementById('stats-v2-funnel-matrix-metric');
+    if (matrixMetricSel) matrixMetricSel.value = state.funnelMatrixMetric;
+    const pathSortSel = document.getElementById('stats-v2-funnel-path-sort');
+    if (pathSortSel) pathSortSel.value = state.funnelPathSort;
+    const hideZeroCb = document.getElementById('stats-v2-funnel-hide-zero');
+    if (hideZeroCb) hideZeroCb.checked = !!state.funnelHideZero;
+    document.querySelectorAll('[data-funnel-sankey-mode]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.funnelSankeyMode === state.funnelSankeyMode);
+    });
+    syncFunnelSankeyControls();
+    document.querySelectorAll('[data-path-filter]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.pathFilter === state.funnelPathFilter);
+    });
+    setFunnelView(state.funnelView);
 
     document.getElementById('stats-v2-add-dimension').addEventListener('change', (e) => {
         const v = e.target.value;
