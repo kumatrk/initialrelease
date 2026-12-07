@@ -59,7 +59,7 @@ class ClicksQueryService
                    cl.offer_id, cl.landing_page_id, cl.traffic_source_id,
                    cl.ip, cl.country, cl.ts, cl.cost, cl.lp_click,
                    conv.id AS conversion_id,
-                   COALESCE(conv.payout, conv.value) AS conversion_payout
+                   {$this->conversionAmountSql('conv')} AS conversion_payout
             FROM {$clicksTable} cl
             LEFT JOIN campaigns cp ON cl.campaign_id = cp.id
             LEFT JOIN conversions conv ON cl.click_id = conv.click_id
@@ -97,5 +97,10 @@ class ClicksQueryService
         }
 
         return ['rows' => $rows, 'total' => $total];
+    }
+
+    private function conversionAmountSql(string $alias = 'conv'): string
+    {
+        return \SimpleKuma\Tracking\ConversionRevenue::amountSql($this->db, $alias);
     }
 }

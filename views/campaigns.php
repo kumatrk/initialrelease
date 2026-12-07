@@ -616,56 +616,92 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $ruleUrls = $_POST['redirect_rule_url'] ?? [];
         $ruleCaseSensitive = $_POST['redirect_rule_case_sensitive'] ?? [];
         
-        foreach ($ruleTokens as $idx => $tokenIdentifier) {
-            if (empty($tokenIdentifier) || empty($ruleOperators[$idx]) || empty($ruleValues[$idx]) || empty($ruleUrls[$idx])) {
-                continue; // Skip incomplete rules
-            }
-            
-            // Parse token identifier: format is "type:name" or "type:source:name"
-            // Examples: "builtin:Device", "custom:MyToken", "traffic_source:YouTube:Device"
+        $parseRedirectTokenIdentifier = static function (string $tokenIdentifier): array {
             $tokenParts = explode(':', $tokenIdentifier, 3);
             $tokenName = '';
+            $tokenSource = '';
             if (count($tokenParts) === 2) {
-                // Format: "type:name" (builtin or custom)
                 $tokenName = $tokenParts[1];
+                $tokenSource = $tokenParts[0];
             } elseif (count($tokenParts) === 3) {
-                // Format: "type:source:name" (traffic_source)
                 $tokenName = $tokenParts[2];
+                $tokenSource = $tokenParts[0] . ':' . $tokenParts[1];
             } else {
-                // Fallback: treat as plain name (backward compatibility)
                 $tokenName = $tokenIdentifier;
             }
-            
-            // Get execution points for this rule
+
+            return [trim($tokenName), trim($tokenSource)];
+        };
+
+        foreach ($ruleTokens as $idx => $tokenIdentifier) {
+            $operator = trim((string) ($ruleOperators[$idx] ?? ''));
+            $ruleValue = (string) ($ruleValues[$idx] ?? '');
+            $ruleUrl = trim((string) ($ruleUrls[$idx] ?? ''));
+            // Empty match value is valid for not_equals / not_in_list (e.g. "has fbclid").
+            $valueAllowedEmpty = in_array($operator, ['not_equals', 'not_in_list'], true);
+            if (
+                empty($tokenIdentifier)
+                || $operator === ''
+                || $ruleUrl === ''
+                || ($ruleValue === '' && !$valueAllowedEmpty)
+            ) {
+                continue;
+            }
+
+            [$tokenName, $tokenSource] = $parseRedirectTokenIdentifier((string) $tokenIdentifier);
+            if ($tokenName === '') {
+                continue;
+            }
+
             $executeOn = [];
             $executeOnKey = 'redirect_rule_execute_on_' . $idx;
             if (isset($_POST[$executeOnKey]) && is_array($_POST[$executeOnKey])) {
                 $executeOn = $_POST[$executeOnKey];
             }
-            
             if (empty($executeOn)) {
-                continue; // Rule must have at least one execution point
+                continue;
             }
-            
-            // Store token source info for exact matching when loading
-            $tokenSource = '';
-            if (count($tokenParts) === 2) {
-                // Format: "type:name" (builtin or custom)
-                $tokenSource = $tokenParts[0]; // 'builtin' or 'custom'
-            } elseif (count($tokenParts) === 3) {
-                // Format: "type:source:name" (traffic_source)
-                $tokenSource = $tokenParts[0] . ':' . $tokenParts[1]; // 'traffic_source:YouTube'
-            }
-            
-            $redirectRules[] = [
-                'token_name' => trim($tokenName),
-                'token_source' => $tokenSource, // Store source for exact matching
-                'operator' => trim($ruleOperators[$idx]),
-                'value' => trim($ruleValues[$idx]),
+
+            $conditions = [[
+                'token_name' => $tokenName,
+                'token_source' => $tokenSource,
+                'operator' => $operator,
+                'value' => trim($ruleValue),
                 'case_sensitive' => !empty($ruleCaseSensitive[$idx]),
-                'redirect_url' => trim($ruleUrls[$idx]),
-                'execute_on' => $executeOn
-            ];
+            ]];
+
+            // Extra AND conditions (optional): redirect_rule_extra_*[ruleIndex][]
+            $extraTokens = $_POST['redirect_rule_extra_token'][$idx] ?? [];
+            $extraOperators = $_POST['redirect_rule_extra_operator'][$idx] ?? [];
+            $extraValues = $_POST['redirect_rule_extra_value'][$idx] ?? [];
+            $extraCase = $_POST['redirect_rule_extra_case_sensitive'][$idx] ?? [];
+            if (is_array($extraTokens)) {
+                foreach ($extraTokens as $ei => $extraTokenId) {
+                    $extraTokenId = (string) $extraTokenId;
+                    $extraOp = trim((string) ($extraOperators[$ei] ?? ''));
+                    $extraVal = (string) ($extraValues[$ei] ?? '');
+                    $extraEmptyOk = in_array($extraOp, ['not_equals', 'not_in_list'], true);
+                    if ($extraTokenId === '' || $extraOp === '' || ($extraVal === '' && !$extraEmptyOk)) {
+                        continue;
+                    }
+                    [$extraName, $extraSource] = $parseRedirectTokenIdentifier($extraTokenId);
+                    if ($extraName === '') {
+                        continue;
+                    }
+                    $conditions[] = [
+                        'token_name' => $extraName,
+                        'token_source' => $extraSource,
+                        'operator' => $extraOp,
+                        'value' => trim($extraVal),
+                        'case_sensitive' => !empty($extraCase[$ei]),
+                    ];
+                }
+            }
+
+            $redirectRules[] = \SimpleKuma\Tracking\RedirectRuleConditions::withLegacyFields([
+                'redirect_url' => $ruleUrl,
+                'execute_on' => $executeOn,
+            ], $conditions);
         }
         
         $data['redirect_rules'] = $redirectRules;
@@ -2845,8 +2881,14 @@ if ($editCampaign && isset($editCampaign['id'])) {
                             
                             foreach ($editRedirectRules as $idx => $rule): 
                                 $rule = $rule ?? [];
+                                $ruleConditions = \SimpleKuma\Tracking\RedirectRuleConditions::fromRule(is_array($rule) ? $rule : []);
+                                $primaryCond = $ruleConditions[0] ?? null;
+                                if ($primaryCond !== null) {
+                                    $rule = array_merge($rule, $primaryCond);
+                                }
+                                $extraConditions = array_slice($ruleConditions, 1);
                             ?>
-                            <div class="redirect-rule-row" style="background: #f9f9f9; padding: 16px; border: 2px solid #ddd; border-radius: 4px; margin-bottom: 12px;">
+                            <div class="redirect-rule-row" data-rule-index="<?= (int) $idx ?>" style="background: #f9f9f9; padding: 16px; border: 2px solid #ddd; border-radius: 4px; margin-bottom: 12px;">
                                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; flex-wrap: wrap;">
                                     <strong class="redirect-rule-number" style="color: var(--accent);">Rule #<?= $idx + 1 ?></strong>
                                     <div style="display: flex; gap: 6px; align-items: center;">
@@ -2961,6 +3003,62 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                                style="width: 100%; padding: 8px; border: 2px solid #ddd; border-radius: 4px;"
                                                placeholder="https://example.com">
                                     </div>
+                                </div>
+                                <div class="redirect-rule-extra-conditions" data-extra-conditions style="margin: 0 0 12px;">
+                                    <?php foreach ($extraConditions as $extraCond): ?>
+                                    <div class="redirect-rule-extra-row" style="display:grid;grid-template-columns:2fr 1.5fr 2fr 1fr auto;gap:8px;margin-bottom:8px;align-items:end;">
+                                        <div>
+                                            <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">AND token</label>
+                                            <select name="redirect_rule_extra_token[<?= (int) $idx ?>][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;">
+                                                <option value="">Select token...</option>
+                                                <?php
+                                                $extraName = $extraCond['token_name'] ?? '';
+                                                $extraSource = $extraCond['token_source'] ?? '';
+                                                foreach ($customTokensForRules as $token) {
+                                                    $tid = 'custom:' . htmlspecialchars($token['name']);
+                                                    $sel = ($extraSource === 'custom' && $extraName === $token['name']) ? ' selected' : '';
+                                                    echo '<option value="' . $tid . '"' . $sel . '>' . htmlspecialchars($token['name']) . '</option>';
+                                                }
+                                                foreach ($builtInTokensForRules as $token) {
+                                                    $tid = 'builtin:' . htmlspecialchars($token['name']);
+                                                    $sel = (($extraSource === 'builtin' || $extraSource === '') && $extraName === $token['name']) ? ' selected' : '';
+                                                    echo '<option value="' . $tid . '"' . $sel . '>' . htmlspecialchars($token['name']) . '</option>';
+                                                }
+                                                foreach ($trafficSourceTokensForRules as $token) {
+                                                    $src = $token['source'] ?? 'Unknown';
+                                                    $tid = 'traffic_source:' . htmlspecialchars($src) . ':' . htmlspecialchars($token['name']);
+                                                    $sel = ($extraSource === ('traffic_source:' . $src) && $extraName === $token['name']) ? ' selected' : '';
+                                                    echo '<option value="' . $tid . '"' . $sel . '>' . htmlspecialchars($token['name']) . ' (' . htmlspecialchars($src) . ')</option>';
+                                                }
+                                                ?>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">Operator</label>
+                                            <select name="redirect_rule_extra_operator[<?= (int) $idx ?>][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;">
+                                                <?php foreach (['equals','not_equals','in_list','not_in_list','contains','starts_with','ends_with'] as $op): ?>
+                                                <option value="<?= $op ?>" <?= ($extraCond['operator'] ?? '') === $op ? 'selected' : '' ?>><?= htmlspecialchars($op) ?></option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">Value</label>
+                                            <input type="text" name="redirect_rule_extra_value[<?= (int) $idx ?>][]" value="<?= htmlspecialchars($extraCond['value'] ?? '', ENT_QUOTES, 'UTF-8') ?>" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="Value (empty OK for not_equals)">
+                                        </div>
+                                        <div>
+                                            <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">Case</label>
+                                            <select name="redirect_rule_extra_case_sensitive[<?= (int) $idx ?>][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;">
+                                                <option value="0" <?= empty($extraCond['case_sensitive']) ? 'selected' : '' ?>>No</option>
+                                                <option value="1" <?= !empty($extraCond['case_sensitive']) ? 'selected' : '' ?>>Yes</option>
+                                            </select>
+                                        </div>
+                                        <button type="button" class="btn btn-outline" onclick="this.closest('.redirect-rule-extra-row').remove()" style="padding:8px 10px;font-size:12px;color:#d32f2f;" aria-label="Remove condition">×</button>
+                                    </div>
+                                    <?php endforeach; ?>
+                                </div>
+                                <div style="margin:0 0 12px;">
+                                    <button type="button" class="btn btn-outline btn-sm" onclick="addRedirectRuleCondition(this)" style="font-size:12px;">+ AND condition</button>
+                                    <span style="font-size:11px;color:#666;margin-left:8px;">All conditions must match (e.g. country + has fbclid).</span>
                                 </div>
                                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
                                     <div>
@@ -6091,6 +6189,7 @@ if (!empty(\$_GET['click_id'])) {
             
             const newRow = document.createElement('div');
             newRow.className = 'redirect-rule-row';
+            newRow.setAttribute('data-rule-index', String(ruleIndex));
             newRow.style.cssText = 'background: #f9f9f9; padding: 16px; border: 2px solid #ddd; border-radius: 4px; margin-bottom: 12px;';
             newRow.innerHTML = `
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; flex-wrap: wrap;">
@@ -6138,6 +6237,11 @@ if (!empty(\$_GET['click_id'])) {
                                placeholder="https://example.com">
                     </div>
                 </div>
+                <div class="redirect-rule-extra-conditions" data-extra-conditions style="margin: 0 0 12px;"></div>
+                <div style="margin:0 0 12px;">
+                    <button type="button" class="btn btn-outline btn-sm" onclick="addRedirectRuleCondition(this)" style="font-size:12px;">+ AND condition</button>
+                    <span style="font-size:11px;color:#666;margin-left:8px;">All conditions must match (e.g. country + has fbclid).</span>
+                </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                     <div>
                         <label style="display: block; font-size: 12px; font-weight: 500; margin-bottom: 4px;">Case Sensitive</label>
@@ -6168,6 +6272,51 @@ if (!empty(\$_GET['click_id'])) {
             updateRuleNumbers();
         }
 
+        function addRedirectRuleCondition(button) {
+            const row = button.closest('.redirect-rule-row');
+            if (!row) return;
+            const wrap = row.querySelector('[data-extra-conditions]');
+            const tokenSelect = row.querySelector('select[name="redirect_rule_token[]"]');
+            if (!wrap || !tokenSelect) return;
+            updateRuleNumbers();
+            const idx = row.getAttribute('data-rule-index') || '0';
+            const optionsHtml = tokenSelect.innerHTML;
+            const extra = document.createElement('div');
+            extra.className = 'redirect-rule-extra-row';
+            extra.style.cssText = 'display:grid;grid-template-columns:2fr 1.5fr 2fr 1fr auto;gap:8px;margin-bottom:8px;align-items:end;';
+            extra.innerHTML = `
+                <div>
+                    <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">AND token</label>
+                    <select name="redirect_rule_extra_token[${idx}][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;">${optionsHtml}</select>
+                </div>
+                <div>
+                    <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">Operator</label>
+                    <select name="redirect_rule_extra_operator[${idx}][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;">
+                        <option value="equals">equals</option>
+                        <option value="not_equals" selected>not_equals</option>
+                        <option value="in_list">in_list</option>
+                        <option value="not_in_list">not_in_list</option>
+                        <option value="contains">contains</option>
+                        <option value="starts_with">starts_with</option>
+                        <option value="ends_with">ends_with</option>
+                    </select>
+                </div>
+                <div>
+                    <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">Value</label>
+                    <input type="text" name="redirect_rule_extra_value[${idx}][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="Empty OK for not_equals (has param)">
+                </div>
+                <div>
+                    <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">Case</label>
+                    <select name="redirect_rule_extra_case_sensitive[${idx}][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;">
+                        <option value="0" selected>No</option>
+                        <option value="1">Yes</option>
+                    </select>
+                </div>
+                <button type="button" class="btn btn-outline" onclick="this.closest('.redirect-rule-extra-row').remove()" style="padding:8px 10px;font-size:12px;color:#d32f2f;" aria-label="Remove condition">×</button>
+            `;
+            wrap.appendChild(extra);
+        }
+
         function removeRedirectRule(button) {
             const container = document.getElementById('redirect_rules_container');
             if (!container) return;
@@ -6193,6 +6342,7 @@ if (!empty(\$_GET['click_id'])) {
             if (!container) return;
             const rows = container.querySelectorAll('.redirect-rule-row');
             rows.forEach((row, idx) => {
+                row.setAttribute('data-rule-index', String(idx));
                 const title = row.querySelector('.redirect-rule-number') || row.querySelector('strong');
                 if (title) {
                     title.textContent = `Rule #${idx + 1}`;
@@ -6201,6 +6351,16 @@ if (!empty(\$_GET['click_id'])) {
                     const name = cb.getAttribute('name') || '';
                     if (name.indexOf('redirect_rule_execute_on_') === 0) {
                         cb.setAttribute('name', 'redirect_rule_execute_on_' + idx + '[]');
+                    }
+                });
+                row.querySelectorAll('[name^="redirect_rule_extra_"]').forEach((el) => {
+                    const name = el.getAttribute('name') || '';
+                    const next = name.replace(
+                        /^redirect_rule_extra_(token|operator|value|case_sensitive)\[\d+\]\[\]$/,
+                        'redirect_rule_extra_$1[' + idx + '][]'
+                    );
+                    if (next !== name) {
+                        el.setAttribute('name', next);
                     }
                 });
             });

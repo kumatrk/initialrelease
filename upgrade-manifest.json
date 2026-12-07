@@ -2,8 +2,8 @@
   "schema": "simplekuma-upgrade-manifest",
   "schema_version": 1,
   "release": {
-    "version": "1.1.5.44",
-    "release_date": "2026-12-06",
+    "version": "1.1.5.45",
+    "release_date": "2026-12-07",
     "channel": "stable"
   },
   "purpose": "Overlay this release onto an existing install without replacing config, storage, or database data.",
@@ -239,6 +239,14 @@
     {
       "file": "database/migrations/114_add_offer_url_suffix.sql",
       "description": "Auto-append offer URL suffix: nullable url_suffix on networks (default) and offers (per-offer override)"
+    },
+    {
+      "file": "database/migrations/115_add_payout_currency_fx.sql",
+      "description": "Offer payout_currency + fx_rate_to_usd; conversions payout_currency, fx_rate_to_usd, revenue_usd (book-time USD)"
+    },
+    {
+      "file": "database/migrations/116_add_currency_fx_rates.sql",
+      "description": "currency_fx_rates cache table + offers.fx_rate_manual lock for auto FX refresh"
     }
   ],
   "agent_workflow": [
@@ -279,8 +287,8 @@
   ],
   "success_criteria": [
     "config/config.php SHA-256 unchanged after --apply",
-    "version.php reports 1.1.5.41",
-    "migrations through 113 applied or already present",
+    "version.php reports 1.1.5.45",
+    "migrations through 116 applied or already present",
     "campaigns visible in admin",
     "legacy /km/ tracking links still work",
     "Facebook Marketing Fetch Ad Accounts works with ads_read + ads_management (no business_management required)"
@@ -303,6 +311,14 @@
     "database/migrations/112_add_campaign_cpm_history_fixed.sql",
     "database/migrations/113_add_campaign_meta_capi_event_source_alias.sql",
     "database/migrations/114_add_offer_url_suffix.sql",
+    "database/migrations/115_add_payout_currency_fx.sql",
+    "database/migrations/116_add_currency_fx_rates.sql",
+    "public/api-fx-rate.php",
+    "public/api/mcp.php",
+    "scripts/update-fx-rates.php",
+    "public/assets/js/token-field-highlight.js",
+    "public/assets/css/token-field-highlight.css",
+    "src/Tracking/ClickExit.php",
     "src/Tracking/OfferUrlSuffix.php",
     "src/Tracking/MetaCapiEventSourceUrl.php",
     "src/Tracking/RedirectRuleOperators.php",

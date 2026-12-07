@@ -6,6 +6,10 @@ require __DIR__ . '/_deny_direct.php';
 require_once __DIR__ . '/../src/Utils/Formatter.php';
 require_once __DIR__ . '/../src/Tracking/ConversionOptInClassifier.php';
 require_once __DIR__ . '/../src/Tracking/OptInEmailExtractor.php';
+require_once __DIR__ . '/../src/Tracking/ClickExit.php';
+require_once __DIR__ . '/../src/Enrichment/BotDetector.php';
+use SimpleKuma\Enrichment\BotDetector;
+use SimpleKuma\Tracking\ClickExit;
 use SimpleKuma\Tracking\ConversionOptInClassifier;
 use SimpleKuma\Tracking\OptInEmailExtractor;
 use SimpleKuma\Utils\Formatter;
@@ -259,6 +263,83 @@ if (!empty($clickId)) {
                         </div>
                         <?php endif; ?>
                     </div>
+                </div>
+            </div>
+
+            <?php
+            $exitExtra = is_array($clickData['extra_json_parsed'] ?? null) ? $clickData['extra_json_parsed'] : [];
+            $exitPresent = ClickExit::present($clickData, $exitExtra);
+            $botBlob = is_array($exitExtra['bot'] ?? null) ? $exitExtra['bot'] : [];
+            $botClass = (string) ($botBlob['classification'] ?? BotDetector::CLASS_HUMAN);
+            $botLabel = match ($botClass) {
+                BotDetector::CLASS_KNOWN_BOT => 'Known bot',
+                BotDetector::CLASS_SUSPECTED_BOT => 'Suspected bot',
+                default => 'Human',
+            };
+            $botColor = match ($botClass) {
+                BotDetector::CLASS_KNOWN_BOT => '#c62828',
+                BotDetector::CLASS_SUSPECTED_BOT => '#ef6c00',
+                default => '#2e7d32',
+            };
+            $exitKind = (string) ($exitPresent['kind'] ?? '');
+            $exitAccent = match ($exitKind) {
+                ClickExit::KIND_SAFE_URL, ClickExit::KIND_RECORD_ONLY => '#c62828',
+                ClickExit::KIND_REDIRECT_RULE => '#ef6c00',
+                ClickExit::KIND_OFFER => '#2e7d32',
+                ClickExit::KIND_LANDING => '#1565c0',
+                default => '#546e7a',
+            };
+            ?>
+            <div class="card" style="margin-bottom: 24px; border: 2px solid <?= htmlspecialchars($exitAccent) ?>;">
+                <div class="card-header" style="background: #f5f5f5; padding: 16px; border-bottom: 2px solid <?= htmlspecialchars($exitAccent) ?>;">
+                    <h2 style="margin: 0; font-size: 20px; color: #333;">Final destination</h2>
+                </div>
+                <div class="card-body" style="padding: 20px;">
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px;">
+                        <div>
+                            <strong style="color: #666; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Exit</strong>
+                            <div style="font-size: 18px; font-weight: 700; margin-top: 4px; color: <?= htmlspecialchars($exitAccent) ?>;">
+                                <?= htmlspecialchars((string) ($exitPresent['label'] ?? 'Unknown')) ?>
+                            </div>
+                            <?php if (!empty($exitPresent['inferred'])): ?>
+                                <div style="font-size: 12px; color: #666; margin-top: 6px;">Inferred (recorded before exit tracking)</div>
+                            <?php endif; ?>
+                        </div>
+                        <div>
+                            <strong style="color: #666; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Visitor</strong>
+                            <div style="font-size: 16px; font-weight: 600; margin-top: 4px; color: <?= htmlspecialchars($botColor) ?>;">
+                                <?= htmlspecialchars($botLabel) ?>
+                            </div>
+                            <?php if (!empty($botBlob['name'])): ?>
+                                <div style="font-size: 12px; color: #666; margin-top: 4px;"><?= htmlspecialchars((string) $botBlob['name']) ?></div>
+                            <?php endif; ?>
+                            <?php if (!empty($botBlob['exclude_from_stats'])): ?>
+                                <div style="font-size: 12px; color: #c62828; margin-top: 4px;">Excluded from stats</div>
+                            <?php endif; ?>
+                        </div>
+                        <?php if (!empty($exitPresent['diverted_from_live']) && !empty($exitPresent['live_label'])): ?>
+                        <div>
+                            <strong style="color: #666; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Would have gone to</strong>
+                            <div style="font-size: 14px; margin-top: 4px;">
+                                <?= htmlspecialchars((string) $exitPresent['live_label']) ?>
+                            </div>
+                            <div style="font-size: 12px; color: #666; margin-top: 4px;">Diverted by bot / proxy route</div>
+                        </div>
+                        <?php endif; ?>
+                        <?php if (!empty($exitPresent['url'])): ?>
+                        <div style="grid-column: 1 / -1;">
+                            <strong style="color: #666; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">URL</strong>
+                            <div style="font-size: 13px; margin-top: 4px; font-family: monospace; word-break: break-all;">
+                                <?= htmlspecialchars((string) $exitPresent['url']) ?>
+                            </div>
+                        </div>
+                        <?php endif; ?>
+                    </div>
+                    <?php if (!empty($exitPresent['note'])): ?>
+                        <p style="font-size: 12px; color: #666; margin: 16px 0 0 0; line-height: 1.45;">
+                            <?= htmlspecialchars((string) $exitPresent['note']) ?>
+                        </p>
+                    <?php endif; ?>
                 </div>
             </div>
             

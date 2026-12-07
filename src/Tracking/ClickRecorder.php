@@ -38,6 +38,7 @@ final class ClickRecorder
      *   traffic_source_id?: int|null,
      *   slug_id?: int|null,
      *   redirect_rule_matched?: bool,
+     *   destination_url?: string|null,
      *   ip?: string|null,
      *   ua?: string|null,
      *   referrer?: string|null,
@@ -69,6 +70,10 @@ final class ClickRecorder
         $trafficSourceId = isset($input['traffic_source_id']) ? (int) $input['traffic_source_id'] : null;
         $slugId = isset($input['slug_id']) ? (int) $input['slug_id'] : null;
         $isRedirectRuleMatch = !empty($input['redirect_rule_matched']);
+        $destinationUrl = isset($input['destination_url']) ? trim((string) $input['destination_url']) : '';
+        if ($destinationUrl === '') {
+            $destinationUrl = null;
+        }
 
         $ip = $this->normalizeIp($input['ip'] ?? null);
         $ua = isset($input['ua']) ? (string) $input['ua'] : null;
@@ -138,6 +143,31 @@ final class ClickRecorder
 
         $botDetection = BotDetector::detect($ua, $deviceData, $this->getBotDetectionOptions());
         $extraData['bot'] = BotDetector::toExtraJson($botDetection);
+
+        $visit = [
+            'classification' => (string) ($botDetection['classification'] ?? BotDetector::CLASS_HUMAN),
+            'exclude_from_stats' => !empty($botDetection['exclude_from_stats']),
+            'connection_type' => isset($geoData['connection_type']) && is_string($geoData['connection_type']) && $geoData['connection_type'] !== ''
+                ? $geoData['connection_type']
+                : null,
+        ];
+        if ($isRedirectRuleMatch) {
+            $liveKind = ClickExit::KIND_REDIRECT_RULE;
+        } elseif ($isDirectToOffer || ($offerId !== null && $offerId > 0 && ($landingPageId === null || $landingPageId <= 0))) {
+            $liveKind = ClickExit::KIND_OFFER;
+        } elseif ($landingPageId !== null && $landingPageId > 0) {
+            $liveKind = ClickExit::KIND_LANDING;
+        } else {
+            $liveKind = ClickExit::KIND_NO_DESTINATION;
+        }
+        // Edge Worker does not apply BotRoute; exit is the live Worker destination.
+        $botDecision = ($clickSource === 'edge') ? null : BotRoute::decision($campaign, $visit);
+        $extraData['exit'] = ClickExit::resolve([
+            'kind' => $liveKind,
+            'url' => $destinationUrl,
+            'offer_id' => $offerId,
+            'landing_page_id' => $landingPageId,
+        ], $botDecision);
 
         foreach (['_fbc', '_fbp'] as $cookieKey) {
             if (!empty($params[$cookieKey])) {
@@ -371,7 +401,14 @@ final class ClickRecorder
     }
 
     /**
-     * @return array{enabled: bool, exclude_known: bool, exclude_suspected: bool, check_headers: bool}
+     * @return array{
+     *   enabled: bool,
+     *   exclude_known: bool,
+     *   exclude_suspected: bool,
+     *   check_headers: bool,
+     *   check_chrome_fingerprint: bool,
+     *   headers_available: bool
+     * }
      */
     private function getBotDetectionOptions(): array
     {
@@ -387,6 +424,9 @@ final class ClickRecorder
             'exclude_known' => ($vals['bot_exclude_known_from_stats'] ?? '1') === '1',
             'exclude_suspected' => ($vals['bot_exclude_suspected_from_stats'] ?? '0') === '1',
             'check_headers' => false,
+            // Edge / server ingest POST is not the browser — do not fingerprint this request.
+            'check_chrome_fingerprint' => false,
+            'headers_available' => false,
         ];
     }
 

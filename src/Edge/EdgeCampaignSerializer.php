@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace SimpleKuma\Edge;
 
 use mysqli;
+use SimpleKuma\Database\SchemaProbe;
 use SimpleKuma\Entity\Offer;
+use SimpleKuma\Tracking\OfferUrlSuffix;
 
 /**
  * Builds redirect-only campaign snapshots for Cloudflare KV.
@@ -46,14 +48,24 @@ final class EdgeCampaignSerializer
         $destinations = $this->buildDestinations($rotation);
         $fallback = $this->buildFallbackOffer($campaign);
 
+        // Include effective offer suffix so unsupported tokens in the suffix
+        // keep the campaign off Edge (Worker only substitutes click_id/campaign_id).
         $destinationUrls = [];
         foreach ($destinations['lookup'] as $dest) {
-            if (!empty($dest['url'])) {
-                $destinationUrls[] = (string) $dest['url'];
+            if (empty($dest['url'])) {
+                continue;
             }
+            $url = (string) $dest['url'];
+            if (($dest['type'] ?? '') === 'offer') {
+                $url = OfferUrlSuffix::append($url, isset($dest['url_suffix']) ? (string) $dest['url_suffix'] : null);
+            }
+            $destinationUrls[] = $url;
         }
         if ($fallback && !empty($fallback['url'])) {
-            $destinationUrls[] = (string) $fallback['url'];
+            $destinationUrls[] = OfferUrlSuffix::append(
+                (string) $fallback['url'],
+                isset($fallback['url_suffix']) ? (string) $fallback['url_suffix'] : null
+            );
         }
 
         $hasCappedOffers = false;
@@ -144,6 +156,7 @@ final class EdgeCampaignSerializer
                 'weight' => (int) ($item['weight'] ?? 100),
                 'enabled' => $enabled,
                 'url' => (string) ($offer['url'] ?? ''),
+                'url_suffix' => $this->effectiveOfferUrlSuffix($offer),
                 'is_24_7' => !empty($offer['is_24_7']),
                 'schedule_days' => $offer['schedule_days'] ?? [],
                 'schedule_start_time' => $offer['schedule_start_time'] ?? null,
@@ -274,7 +287,43 @@ final class EdgeCampaignSerializer
             'id' => $fallbackId,
             'type' => 'offer',
             'url' => (string) ($offer['url'] ?? ''),
+            'url_suffix' => $this->effectiveOfferUrlSuffix($offer),
         ];
+    }
+
+    /**
+     * Offer override → network default. Null when columns missing or both empty.
+     *
+     * @param array<string, mixed> $offer
+     */
+    private function effectiveOfferUrlSuffix(array $offer): ?string
+    {
+        if (!SchemaProbe::columnExists($this->db, 'offers', 'url_suffix')) {
+            return null;
+        }
+
+        $offerSuffix = OfferUrlSuffix::normalize(
+            isset($offer['url_suffix']) ? (string) $offer['url_suffix'] : null
+        );
+        if ($offerSuffix !== null) {
+            return $offerSuffix;
+        }
+
+        $networkId = !empty($offer['network_id']) ? (int) $offer['network_id'] : 0;
+        if ($networkId <= 0 || !SchemaProbe::columnExists($this->db, 'networks', 'url_suffix')) {
+            return null;
+        }
+
+        $stmt = $this->db->prepare('SELECT url_suffix FROM networks WHERE id = ? LIMIT 1');
+        if (!$stmt) {
+            return null;
+        }
+        $stmt->bind_param('i', $networkId);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        return OfferUrlSuffix::normalize(isset($row['url_suffix']) ? (string) $row['url_suffix'] : null);
     }
 
     /**
@@ -374,15 +423,33 @@ final class EdgeCampaignSerializer
             if (!is_array($rule)) {
                 continue;
             }
-            $out[] = [
-                'token_name' => (string) ($rule['token_name'] ?? ''),
-                'token_source' => (string) ($rule['token_source'] ?? 'custom'),
-                'operator' => (string) ($rule['operator'] ?? 'equals'),
-                'value' => (string) ($rule['value'] ?? ''),
-                'case_sensitive' => !empty($rule['case_sensitive']),
+            $conditions = \SimpleKuma\Tracking\RedirectRuleConditions::fromRule($rule);
+            if ($conditions === []) {
+                continue;
+            }
+            // Campaign JSON stores execute_on as a list. Old Edge Workers compare with
+            // string === — keep execute_on as a string so Sync-before-Deploy still works.
+            // Multi-value rules also get execute_on_list for Workers that understand it.
+            $executeOnList = $rule['execute_on'] ?? ['campaign_click'];
+            if (!is_array($executeOnList)) {
+                $executeOnList = [(string) $executeOnList];
+            }
+            $executeOnList = array_values(array_filter(
+                array_map('strval', $executeOnList),
+                static fn ($v) => $v !== ''
+            ));
+            if ($executeOnList === []) {
+                $executeOnList = ['campaign_click'];
+            }
+
+            $normalized = \SimpleKuma\Tracking\RedirectRuleConditions::withLegacyFields([
                 'redirect_url' => (string) ($rule['redirect_url'] ?? ''),
-                'execute_on' => (string) ($rule['execute_on'] ?? 'campaign_click'),
-            ];
+                'execute_on' => $executeOnList[0],
+            ], $conditions);
+            if (count($executeOnList) > 1) {
+                $normalized['execute_on_list'] = $executeOnList;
+            }
+            $out[] = $normalized;
         }
         return $out;
     }

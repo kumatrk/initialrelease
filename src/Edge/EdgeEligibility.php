@@ -14,6 +14,7 @@ final class EdgeEligibility
         'click_id',
         'clickid',
         'campaign_id',
+        'lp_id',
     ];
 
     /**

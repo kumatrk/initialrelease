@@ -102,6 +102,7 @@ final class EdgeClickIngest
             'traffic_source_id' => $trafficSourceId,
             'slug_id' => isset($payload['slug_id']) ? (int) $payload['slug_id'] : null,
             'redirect_rule_matched' => !empty($payload['redirect_rule_matched']),
+            'destination_url' => isset($payload['destination_url']) ? (string) $payload['destination_url'] : null,
             'ip' => isset($payload['ip']) ? (string) $payload['ip'] : null,
             'ua' => isset($payload['user_agent']) ? (string) $payload['user_agent'] : ($payload['ua'] ?? null),
             'referrer' => isset($payload['referer']) ? (string) $payload['referer'] : ($payload['referrer'] ?? null),

@@ -482,10 +482,17 @@ class RedirectlessTracker
                 ? $geoData['connection_type']
                 : null,
         ];
+        $extraData['exit'] = ClickExit::resolve(
+            [
+                'kind' => ClickExit::KIND_LANDING,
+                'landing_page_id' => $landingPageId,
+            ],
+            BotRoute::decision($campaign, $visit)
+        );
         
         // Capture Facebook cookies (_fbc and _fbp) for Conversions API
         // Meta's best practice: Use _fbc cookie directly if available
-        // Reference: https://developers.facebook.com/docs/marketing-api/conversions-api/parameters/fbp-and-fbc/
+        // Reference: https://developers.facebook.com/docs/marketing-api/conversions-api/parameters/fbc-and-fbc/
         if (!empty($_COOKIE['_fbc'])) {
             $extraData['cookies']['_fbc'] = $_COOKIE['_fbc'];
             $extraData['all_params']['_fbc'] = $_COOKIE['_fbc']; // Also store in all_params for easy access
@@ -714,7 +721,14 @@ class RedirectlessTracker
     }
 
     /**
-     * @return array{enabled: bool, exclude_known: bool, exclude_suspected: bool, check_headers: bool}
+     * @return array{
+     *   enabled: bool,
+     *   exclude_known: bool,
+     *   exclude_suspected: bool,
+     *   check_headers: bool,
+     *   check_chrome_fingerprint: bool,
+     *   headers_available: bool
+     * }
      */
     private function getBotDetectionOptions(): array
     {
@@ -732,6 +746,8 @@ class RedirectlessTracker
             'exclude_known' => ($vals['bot_exclude_known_from_stats'] ?? '1') === '1',
             'exclude_suspected' => ($vals['bot_exclude_suspected_from_stats'] ?? '0') === '1',
             'check_headers' => false,
+            'check_chrome_fingerprint' => true,
+            'headers_available' => true,
         ];
     }
 }

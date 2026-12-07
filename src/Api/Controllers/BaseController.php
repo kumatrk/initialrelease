@@ -46,7 +46,7 @@ abstract class BaseController
     }
 
     /** @param array<string, mixed> $row */
-    protected static function formatNetwork(array $row): array
+    public static function formatNetwork(array $row): array
     {
         return [
             'id' => (int)$row['id'],
@@ -60,7 +60,7 @@ abstract class BaseController
     }
 
     /** @param array<string, mixed> $row */
-    protected static function formatLandingPage(array $row): array
+    public static function formatLandingPage(array $row): array
     {
         return [
             'id' => (int)$row['id'],
@@ -73,7 +73,7 @@ abstract class BaseController
     }
 
     /** @param array<string, mixed> $row */
-    protected static function formatOffer(array $row): array
+    public static function formatOffer(array $row): array
     {
         return [
             'id' => (int)$row['id'],
@@ -81,6 +81,13 @@ abstract class BaseController
             'url' => $row['url'],
             'payout_type' => $row['payout_type'],
             'payout_value' => (float)$row['payout_value'],
+            'payout_currency' => isset($row['payout_currency']) && $row['payout_currency'] !== ''
+                ? strtoupper((string) $row['payout_currency'])
+                : 'USD',
+            'fx_rate_to_usd' => isset($row['fx_rate_to_usd']) && $row['fx_rate_to_usd'] !== null
+                ? (float) $row['fx_rate_to_usd']
+                : null,
+            'fx_rate_manual' => !empty($row['fx_rate_manual']),
             'network_id' => isset($row['network_id']) ? (int)$row['network_id'] : null,
             'network_name' => $row['network_name'] ?? null,
             'url_suffix' => $row['url_suffix'] ?? null,
@@ -104,7 +111,8 @@ abstract class BaseController
     {
         $data = [];
         $fields = [
-            'name', 'url', 'payout_type', 'payout_value', 'network_id', 'url_suffix', 'notes',
+            'name', 'url', 'payout_type', 'payout_value', 'payout_currency', 'fx_rate_to_usd', 'fx_rate_manual',
+            'network_id', 'url_suffix', 'notes',
             'is_24_7', 'schedule_days', 'schedule_start_time', 'schedule_end_time', 'schedule_timezone',
             'cap_enabled', 'cap_limit', 'cap_period', 'cap_timezone',
         ];

@@ -159,12 +159,8 @@ class CampaignStatsBreakdownService
     ): void {
         $allowed = $this->allowedTokensForCampaign($campaign, $dateFrom, $dateTo, $timezone);
         if (!in_array($groupBy, $allowed, true)) {
-            $hint = implode(', ', array_slice($allowed, 0, 25));
-            if (count($allowed) > 25) {
-                $hint .= ', …';
-            }
             throw new \InvalidArgumentException(
-                "Invalid group_by '{$groupBy}'. Allowed for this campaign: {$hint}"
+                "Invalid group_by '{$groupBy}' — not available for this campaign’s traffic source."
             );
         }
     }

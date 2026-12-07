@@ -69,6 +69,7 @@
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteRule ^api/v1(/.*)?$ api/v1/index.php [L,QSA]
+    RewriteRule ^api/mcp/?$ api/mcp.php [L,QSA]
 
     # Google Ads Data Manager requires path ending in .csv/.tsv
     # (query-string tricks like &camp=google.csv break camp= filtering)

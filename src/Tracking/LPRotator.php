@@ -44,7 +44,15 @@ class LPRotator
             die('Campaign not active');
         }
 
-        if (BotRoute::applies($campaign, BotRoute::visitFromClick($click))) {
+        $visit = BotRoute::visitFromClick($click);
+        if (BotRoute::applies($campaign, $visit)) {
+            $decision = BotRoute::decision($campaign, $visit);
+            $live = [
+                'kind' => ClickExit::KIND_LANDING,
+                'landing_page_id' => isset($click['landing_page_id']) ? (int) $click['landing_page_id'] : null,
+                'offer_id' => isset($click['offer_id']) ? (int) $click['offer_id'] : null,
+            ];
+            ClickExit::updateStored($this->db, $clickId, ClickExit::resolve($live, $decision));
             BotRoute::respond($campaign);
         }
 
@@ -64,8 +72,8 @@ class LPRotator
         // Check rule-based redirects (on offer click)
         $ruleRedirect = $this->checkRedirectRules($campaign, $clickParams, 'offer_click');
         if ($ruleRedirect) {
-            // Update click record to mark redirect rule match
-            $this->markRedirectRuleMatch($clickId);
+            // Update click record to mark redirect rule match + final exit
+            $this->markRedirectRuleMatch($clickId, $ruleRedirect);
             // Outbound offer click: apply campaign cloaking
             $this->redirect($ruleRedirect, KumaHopRedirect::modeForOutboundOffer(true, $this->referrerModeFromCampaign($campaign)));
             return;
@@ -95,12 +103,19 @@ class LPRotator
         if (!$offerData || !isset($offerData['url'])) {
             $lastResort = \SimpleKuma\Guard\GrizzlyGuardCampaign::lastResortUrl($campaign);
             if ($lastResort !== null) {
+                ClickExit::updateStored($this->db, $clickId, ClickExit::resolve([
+                    'kind' => ClickExit::KIND_LAST_RESORT,
+                    'url' => $lastResort,
+                ], null));
                 $this->redirect($lastResort, null);
                 return;
             }
             // No offers available (all outside time window or disabled)
             // Still update click record, then show friendly message
             error_log("LPRotator: No available offers for campaign ID {$campaign['id']}. All offers are outside time window or disabled.");
+            ClickExit::updateStored($this->db, $clickId, ClickExit::resolve([
+                'kind' => ClickExit::KIND_NO_DESTINATION,
+            ], null));
             $this->showNoOffersAvailablePage($campaign);
             return;
         }
@@ -110,11 +125,11 @@ class LPRotator
 
         // Update click record with offer_id and clicks_daily_summary offer row (first CTA only)
         if ($offerId && $firstLpClick) {
-            $this->updateClickOfferId($clickId, $offerId);
+            $this->updateClickOfferId($clickId, $offerId, $offerUrl);
             $updater->upsertOfferUpdate($clickId, $offerId);
         } elseif ($offerId) {
             // Retry: still ensure offer_id is set if missing, but do not bump summary again
-            $this->updateClickOfferId($clickId, $offerId);
+            $this->updateClickOfferId($clickId, $offerId, $offerUrl);
         }
 
         // Deep Funnel: append offer exit to full path + path/step daily (isolated pre-agg)
@@ -291,84 +306,12 @@ class LPRotator
                 continue;
             }
 
-            // Get token display name from rule
-            $tokenDisplayName = $rule['token_name'] ?? '';
-            if (empty($tokenDisplayName)) {
-                continue;
-            }
-            
-            // Get token value based on token type
-            $tokenValue = '';
-            if (isset($tokenMap[$tokenDisplayName])) {
-                $tokenInfo = $tokenMap[$tokenDisplayName];
-                
-                if ($tokenInfo['type'] === 'custom' || $tokenInfo['type'] === 'traffic_source') {
-                    // Get from params using parameter name
-                    $paramName = $tokenInfo['param'];
-                    // Try exact match first
-                    $tokenValue = $params[$paramName] ?? '';
-                    
-                    // If empty, try common variations
-                    if (empty($tokenValue) && !isset($params[$paramName])) {
-                        // Try parameter + '_id' suffix (e.g., 'ad' -> 'ad_id', 'placement' -> 'placement_id')
-                        $paramNameWithId = $paramName . '_id';
-                        if (isset($params[$paramNameWithId])) {
-                            $tokenValue = $params[$paramNameWithId];
-                        } else {
-                            // Try common parameter name mappings
-                            $commonMappings = [
-                                'campid' => ['campaign_id', 'campaign'],
-                                'adgroup' => ['adset_id', 'adset', 'ad_group_id'],
-                                'bann' => ['ad_id', 'ad', 'banner_id'],
-                                'subid' => ['sub_id', 'sub'],
-                                'zoneid' => ['zone_id', 'zone'],
-                                'itemid' => ['item_id', 'item'],
-                                'prodid' => ['product_id', 'product'],
-                                'targetid' => ['target_id', 'target'],
-                                'dev' => ['device', 'device_id'],
-                                'brw' => ['browser', 'browser_id'],
-                                'os' => ['os', 'os_id'],
-                                'ctry' => ['country', 'country_id'],
-                                'regi' => ['region', 'region_id'],
-                                'conn' => ['connection', 'connection_id'],
-                                'acti' => ['activity', 'activity_id'],
-                                'ztp' => ['zone_type', 'zone_type_id'],
-                            ];
-                            
-                            if (isset($commonMappings[$paramName])) {
-                                foreach ($commonMappings[$paramName] as $mappedParam) {
-                                    if (isset($params[$mappedParam])) {
-                                        $tokenValue = $params[$mappedParam];
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } elseif ($tokenInfo['type'] === 'builtin') {
-                    // Get from click record
-                    $column = $tokenInfo['column'];
-                    $tokenValue = $builtInValues[$column] ?? '';
-                }
-            }
-            
-            $tokenValue = trim((string)$tokenValue);
-            $operator = $rule['operator'] ?? '';
-
-            // Missing URL params must still be evaluated for not_equals / not_in_list
-            if ($tokenValue === '' && !RedirectRuleOperators::evaluateEmptyToken($operator)) {
-                continue;
-            }
-
-            $ruleValue = (string) ($rule['value'] ?? '');
-            $caseSensitive = !empty($rule['case_sensitive']);
-
-            if (!$caseSensitive) {
-                $tokenValue = mb_strtolower($tokenValue);
-                $ruleValue = mb_strtolower($ruleValue);
-            }
-
-            $matches = RedirectRuleOperators::matches($operator, $tokenValue, $ruleValue);
+            $matches = RedirectRuleEvaluator::ruleMatches(
+                is_array($rule) ? $rule : [],
+                $tokenMap,
+                $builtInValues,
+                $params
+            );
 
             if ($matches && !empty($rule['redirect_url'])) {
                 return $rule['redirect_url'];
@@ -639,37 +582,30 @@ class LPRotator
     }
 
     /**
-     * Update click record with offer_id
+     * Update click record with offer_id and final exit = offer.
      */
-    private function updateClickOfferId(string $clickId, int $offerId): void
+    private function updateClickOfferId(string $clickId, int $offerId, ?string $offerUrl = null): void
     {
         $stmt = $this->db->prepare("UPDATE clicks SET offer_id = ? WHERE click_id = ?");
         $stmt->bind_param('is', $offerId, $clickId);
         $stmt->execute();
+        ClickExit::updateStored($this->db, $clickId, ClickExit::resolve([
+            'kind' => ClickExit::KIND_OFFER,
+            'url' => $offerUrl,
+            'offer_id' => $offerId,
+        ], null));
     }
 
     /**
-     * Mark click record as redirect rule match
+     * Mark click record as redirect rule match and record final exit.
      */
-    private function markRedirectRuleMatch(string $clickId): void
+    private function markRedirectRuleMatch(string $clickId, ?string $redirectUrl = null): void
     {
-        // Get current extra_json
-        $stmt = $this->db->prepare("SELECT extra_json FROM clicks WHERE click_id = ?");
-        $stmt->bind_param('s', $clickId);
-        $stmt->execute();
-        $result = $stmt->get_result();
-        $row = $result->fetch_assoc();
-        
-        if ($row) {
-            $extraJson = json_decode($row['extra_json'] ?? '{}', true) ?? [];
-            $extraJson['redirect_rule_matched'] = true;
-            
-            // Update with new extra_json
-            $updatedJson = json_encode($extraJson);
-            $updateStmt = $this->db->prepare("UPDATE clicks SET extra_json = ? WHERE click_id = ?");
-            $updateStmt->bind_param('ss', $updatedJson, $clickId);
-            $updateStmt->execute();
-        }
+        $exit = ClickExit::resolve([
+            'kind' => ClickExit::KIND_REDIRECT_RULE,
+            'url' => $redirectUrl,
+        ], null);
+        ClickExit::updateStored($this->db, $clickId, $exit, true);
     }
 
     /**

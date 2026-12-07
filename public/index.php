@@ -21,6 +21,7 @@ require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../src/bootstrap_web_paths.php';
 
+use SimpleKuma\Api\ApiMcpFrontDispatch;
 use SimpleKuma\Api\ApiV1FrontDispatch;
 use SimpleKuma\Auth\Auth;
 use SimpleKuma\Auth\Permission;
@@ -31,9 +32,10 @@ use SimpleKuma\Edge\EdgeIngestFrontDispatch;
 use SimpleKuma\Tracking\FrontControllerClickDispatch;
 
 // Nginx (and misconfigured Apache) may fall through /km|/go|/c,
-// /api/edge-click, or /api/v1/* → index.php. Hand off before auth so
-// tracking and the REST API never redirect to the login page.
+// /api/edge-click, /api/mcp, or /api/v1/* → index.php. Hand off before auth so
+// tracking and the REST/MCP APIs never redirect to the login page.
 EdgeIngestFrontDispatch::dispatchIfNeeded(__DIR__ . '/api/edge-click.php');
+ApiMcpFrontDispatch::dispatchIfNeeded(__DIR__ . '/api/mcp.php');
 ApiV1FrontDispatch::dispatchIfNeeded(__DIR__ . '/api/v1/index.php');
 FrontControllerClickDispatch::dispatchIfNeeded(__DIR__ . '/km.php');
 

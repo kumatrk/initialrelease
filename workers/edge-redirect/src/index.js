@@ -68,7 +68,11 @@ async function handleRequest(request, env, ctx) {
   const destination = resolveDestination(campaign);
   if (!destination || !destination.url) {
     if (campaign.fallback_offer && campaign.fallback_offer.url) {
-      const finalUrl = buildDestinationUrl(campaign.fallback_offer.url, clickId, params, campaign, true);
+      const fallbackUrl = applyOfferUrlSuffix(
+        campaign.fallback_offer.url,
+        campaign.fallback_offer.url_suffix
+      );
+      const finalUrl = buildDestinationUrl(fallbackUrl, clickId, params, campaign, true);
       ctx.waitUntil(
         postClick(env, buildPayload(campaign, clickId, params, enrichment, {
           offer_id: campaign.fallback_offer.id,
@@ -87,6 +91,11 @@ async function handleRequest(request, env, ctx) {
 
   let destUrl = destination.url;
   const isDto = destination.type === 'offer';
+  // Offer URL suffix (offer override → network default) before tokens — origin parity.
+  // Redirect-rule destinations do not get a suffix (Redirector skips suffix there too).
+  if (isDto) {
+    destUrl = applyOfferUrlSuffix(destUrl, destination.url_suffix);
+  }
 
   if (isDto) {
     const offerRule = matchRedirectRule(campaign, params, enrichment, 'offer_click');
@@ -249,14 +258,68 @@ function parseUa(ua) {
 function matchRedirectRule(campaign, params, enrichment, executeOn) {
   const rules = Array.isArray(campaign.redirect_rules) ? campaign.redirect_rules : [];
   for (const rule of rules) {
-    if ((rule.execute_on || 'campaign_click') !== executeOn) continue;
-    const actual = resolveRuleValue(campaign, params, enrichment, rule);
-    if (actual === null || actual === undefined) continue;
-    if (compareValues(String(actual), String(rule.value || ''), rule.operator || 'equals', !!rule.case_sensitive)) {
-      return rule.redirect_url || null;
+    if (!ruleAppliesOn(rule, executeOn)) continue;
+    const conditions = redirectRuleConditions(rule);
+    if (!conditions.length) continue;
+    let allMatch = true;
+    for (const cond of conditions) {
+      if (!conditionMatches(campaign, params, enrichment, cond)) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch && rule.redirect_url) {
+      return rule.redirect_url;
     }
   }
   return null;
+}
+
+function ruleAppliesOn(rule, executeOn) {
+  // Prefer execute_on_list (multi) when present; else accept array or legacy string.
+  // Serializer keeps execute_on as a string so undeployed Workers still match Sync KV.
+  if (Array.isArray(rule.execute_on_list) && rule.execute_on_list.length) {
+    return rule.execute_on_list.indexOf(executeOn) !== -1;
+  }
+  const exec = rule.execute_on;
+  if (Array.isArray(exec)) {
+    return exec.indexOf(executeOn) !== -1;
+  }
+  return (exec || 'campaign_click') === executeOn;
+}
+
+/** Legacy single-condition rules + optional conditions[] (AND). */
+function redirectRuleConditions(rule) {
+  if (Array.isArray(rule.conditions) && rule.conditions.length) {
+    return rule.conditions.filter((c) => c && c.token_name && c.operator);
+  }
+  if (rule.token_name && rule.operator) {
+    return [{
+      token_name: rule.token_name,
+      token_source: rule.token_source || '',
+      operator: rule.operator,
+      value: rule.value || '',
+      case_sensitive: !!rule.case_sensitive,
+    }];
+  }
+  return [];
+}
+
+function conditionMatches(campaign, params, enrichment, cond) {
+  const actual = resolveRuleValue(campaign, params, enrichment, cond);
+  const operator = cond.operator || 'equals';
+  // Mirror origin: empty values skip unless not_equals / not_in_list
+  if ((actual === null || actual === undefined || String(actual) === '')
+    && operator !== 'not_equals'
+    && operator !== 'not_in_list') {
+    return false;
+  }
+  return compareValues(
+    String(actual == null ? '' : actual),
+    String(cond.value || ''),
+    operator,
+    !!cond.case_sensitive
+  );
 }
 
 function resolveRuleValue(campaign, params, enrichment, rule) {
@@ -316,6 +379,14 @@ function compareValues(actual, expected, operator, caseSensitive) {
       return a.startsWith(e);
     case 'ends_with':
       return a.endsWith(e);
+    case 'in_list': {
+      const parts = e.split(/[\r\n,]+/).map((p) => p.trim()).filter(Boolean);
+      return parts.indexOf(a) !== -1;
+    }
+    case 'not_in_list': {
+      const parts = e.split(/[\r\n,]+/).map((p) => p.trim()).filter(Boolean);
+      return parts.indexOf(a) === -1;
+    }
     case 'equals':
     default:
       return a === e;
@@ -371,7 +442,61 @@ function hydrate(item, lookup) {
     id: full.id,
     type: full.type,
     url: full.url,
+    url_suffix: full.url_suffix || null,
   };
+}
+
+/**
+ * Mirror SimpleKuma\Tracking\OfferUrlSuffix::append — skip duplicate keys, keep fragment.
+ */
+function applyOfferUrlSuffix(url, suffix) {
+  const raw = suffix == null ? '' : String(suffix).trim();
+  if (!raw || !url) return String(url || '');
+
+  let base = String(url);
+  let fragment = '';
+  const hashPos = base.indexOf('#');
+  if (hashPos !== -1) {
+    fragment = base.slice(hashPos);
+    base = base.slice(0, hashPos);
+  }
+
+  const existingKeys = new Set();
+  const qPos = base.indexOf('?');
+  if (qPos !== -1) {
+    const query = base.slice(qPos + 1);
+    for (const pair of query.split('&')) {
+      if (!pair) continue;
+      const eq = pair.indexOf('=');
+      const key = decodeURIComponent(eq === -1 ? pair : pair.slice(0, eq));
+      if (key) existingKeys.add(key);
+    }
+  }
+
+  const suffixBody = raw.replace(/^[?&]+/, '');
+  const toAdd = [];
+  if (suffixBody) {
+    for (const pair of suffixBody.split('&')) {
+      if (!pair) continue;
+      const eq = pair.indexOf('=');
+      const keyRaw = eq === -1 ? pair : pair.slice(0, eq);
+      let decodedKey = keyRaw;
+      try {
+        decodedKey = decodeURIComponent(keyRaw);
+      } catch {
+        /* keep raw */
+      }
+      if (decodedKey && existingKeys.has(decodedKey)) {
+        continue;
+      }
+      if (decodedKey) existingKeys.add(decodedKey);
+      toAdd.push(pair);
+    }
+  }
+
+  if (!toAdd.length) return String(url);
+  const separator = qPos !== -1 ? '&' : '?';
+  return base + separator + toAdd.join('&') + fragment;
 }
 
 function isOfferAvailable(offer) {
@@ -432,13 +557,52 @@ function captureCost(campaign, params) {
   return null;
 }
 
+/**
+ * Common affiliate click-id query keys. Used so Edge does not force-append
+ * click_id= when the offer already carries the id under another name
+ * (e.g. EvaDav clickid={click_id}).
+ */
+const CLICK_ID_PARAM_KEYS = new Set([
+  'click_id',
+  'clickid',
+  'subid',
+  'sub_id',
+  'cid',
+  'tid',
+]);
+
+function urlHasClickIdParam(url, keys) {
+  const keySet = keys || CLICK_ID_PARAM_KEYS;
+  try {
+    const u = new URL(String(url || ''), 'https://example.invalid');
+    for (const key of u.searchParams.keys()) {
+      if (keySet.has(String(key).toLowerCase())) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    const lower = String(url || '').toLowerCase();
+    for (const key of keySet) {
+      if (lower.includes(key + '=')) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
 function buildDestinationUrl(url, clickId, params, campaign, isToOffer) {
   let out = String(url || '');
   const hasBraceTokens = /\{[a-zA-Z0-9_]+\}/.test(out);
+  // Track before substitution — after replace, clickid=VALUE no longer proves a token was used.
+  const hadClickIdToken = out.includes('{click_id}') || out.includes('{clickid}');
+  // Edge Phase 1 DTO has no LP hop — {lp_id} resolves empty (origin LP→offer fills it).
   const replacements = {
     '{click_id}': clickId,
     '{clickid}': clickId,
     '{campaign_id}': String(campaign.campaign_id || ''),
+    '{lp_id}': '',
   };
   // Only substitute tokens that appear in the URL template (origin does replace OR append, not both)
   for (const [token, value] of Object.entries(replacements)) {
@@ -447,7 +611,11 @@ function buildDestinationUrl(url, clickId, params, campaign, isToOffer) {
   if (hasBraceTokens) {
     // Origin: when URL has tokens, ClickTokenReplacer runs and appendParameters is skipped.
     // Phase 1 only supports the tokens above; unsupported campaigns are kept off edge.
-    if (!out.includes('click_id=')) {
+    // Skip append when a click-id token was substituted. Also skip when click_id=/clickid=
+    // is already present. Do NOT treat cid/tid/subid as blockers here — those names are
+    // often used for campaign or traffic tokens, and must keep legacy click_id= append.
+    const tokenPathKeys = new Set(['click_id', 'clickid']);
+    if (!hadClickIdToken && !urlHasClickIdParam(out, tokenPathKeys)) {
       const join = out.includes('?') ? '&' : '?';
       out = out + join + 'click_id=' + encodeURIComponent(clickId);
     }
@@ -462,7 +630,7 @@ function buildDestinationUrl(url, clickId, params, campaign, isToOffer) {
 function appendAllowedParams(url, clickId, params, campaign, isToOffer) {
   try {
     const u = new URL(url, 'https://example.invalid');
-    if (!u.searchParams.has('click_id')) {
+    if (!urlHasClickIdParam(u.toString())) {
       u.searchParams.set('click_id', clickId);
     }
 
@@ -478,6 +646,9 @@ function appendAllowedParams(url, clickId, params, campaign, isToOffer) {
     }
     return u.pathname + u.search + u.hash;
   } catch {
+    if (urlHasClickIdParam(url)) {
+      return url;
+    }
     const join = url.includes('?') ? '&' : '?';
     return url + join + 'click_id=' + encodeURIComponent(clickId);
   }

@@ -341,7 +341,7 @@ class ConversionsQueryService
 
         $countSql = "
             SELECT COUNT(*) AS cnt,
-                   COALESCE(SUM(COALESCE(conv.payout, conv.value, 0)), 0) AS total_revenue
+                   COALESCE(SUM({$this->conversionAmountSql('conv')}), 0) AS total_revenue
             FROM {$clause['from']}
             {$clause['joins']}
             WHERE {$filter['where']}
@@ -437,7 +437,7 @@ class ConversionsQueryService
 
         $countSql = "
             SELECT COUNT(*) AS cnt,
-                   COALESCE(SUM(COALESCE(conv.payout, conv.value, 0)), 0) AS total_revenue
+                   COALESCE(SUM({$this->conversionAmountSql('conv')}), 0) AS total_revenue
             FROM {$clause['from']}
             {$clause['joins']}
             WHERE {$filter['where']}
@@ -620,5 +620,10 @@ class ConversionsQueryService
         }
 
         return ['rows' => $rows, 'total' => $total];
+    }
+
+    private function conversionAmountSql(string $alias = 'conv'): string
+    {
+        return \SimpleKuma\Tracking\ConversionRevenue::amountSql($this->db, $alias);
     }
 }

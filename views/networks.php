@@ -264,10 +264,16 @@ $db->close();
                     <label style="display: block; font-weight: 600; margin-bottom: 8px;">
                         Default Offer URL Suffix <span style="color: #666; font-weight: 400;">(optional)</span>
                     </label>
-                    <input type="text" name="url_suffix" value="<?= htmlspecialchars($editNetwork['url_suffix'] ?? '') ?>"
+                    <input type="text" name="url_suffix" id="network_url_suffix_input" value="<?= htmlspecialchars($editNetwork['url_suffix'] ?? '') ?>"
                            placeholder="&subid={click_id}"
+                           data-token-highlight="click"
                            style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px; font-family: monospace; font-size: 13px;">
                     <div style="font-size: 12px; color: #666; margin-top: 4px;">Auto-appended to every Offer URL from this network at click time. Set it once — no more manual suffix per offer. Supports <code>{click_id}</code> and other <code>{tokens}</code>.</div>
+                    <?php
+                    $tokenHighlightJs = __DIR__ . '/../public/assets/js/token-field-highlight.js';
+                    $tokenHighlightVer = file_exists($tokenHighlightJs) ? (string) filemtime($tokenHighlightJs) : '1';
+                    ?>
+                    <script src="<?= ASSETS_BASE_URL ?>/assets/js/token-field-highlight.js?v=<?= htmlspecialchars($tokenHighlightVer) ?>"></script>
                     <?php if (isset($errors['url_suffix'])): ?>
                         <div style="color: #d32f2f; font-size: 14px; margin-top: 4px;"><?= htmlspecialchars($errors['url_suffix']) ?></div>
                     <?php endif; ?>

@@ -38,7 +38,14 @@ final class FunnelHop
             die('Not a Deep Funnel campaign');
         }
 
-        if (BotRoute::applies($campaign, BotRoute::visitFromClick($click))) {
+        $visit = BotRoute::visitFromClick($click);
+        if (BotRoute::applies($campaign, $visit)) {
+            $decision = BotRoute::decision($campaign, $visit);
+            ClickExit::updateStored($this->db, $clickId, ClickExit::resolve([
+                'kind' => ClickExit::KIND_LANDING,
+                'landing_page_id' => isset($click['landing_page_id']) ? (int) $click['landing_page_id'] : null,
+                'offer_id' => isset($click['offer_id']) ? (int) $click['offer_id'] : null,
+            ], $decision));
             BotRoute::respond($campaign);
         }
 

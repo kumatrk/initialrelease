@@ -211,7 +211,8 @@ final class CampaignStatsMultiService
         string $sort = 'clicks',
         string $order = 'desc',
         ?CampaignStatsQueryFilters $filters = null,
-        string $layout = 'nested'
+        string $layout = 'nested',
+        bool $exportAll = false
     ): array {
         $campaignIds = $this->normalizeIds($campaignIds);
         $this->assertMultiFilters($filters ??= new CampaignStatsQueryFilters());
@@ -229,7 +230,8 @@ final class CampaignStatsMultiService
                 $order,
                 $filters,
                 false,
-                $layout
+                $layout,
+                $exportAll
             );
         }
 
@@ -354,17 +356,35 @@ final class CampaignStatsMultiService
             }
         }
 
-        $sortKey = $sort === 'group' || $sort === 'name' ? 'name' : $sort;
-        usort($rows, static function (array $a, array $b) use ($sortKey, $order): int {
+        // Match single-campaign time dims: default metric sort → chronological group order.
+        if (in_array($groupBy, ['hour', 'date', 'week', 'day_of_week'], true)
+            && ($sort === 'clicks' || $sort === 'visitors')
+        ) {
+            $sort = 'group';
+            $order = 'asc';
+        }
+
+        // Time dims store a sortable key in group (0–23 / YYYY-MM-DD / weekday index).
+        // Sorting by name must use that key — labels like "1 AM" / "1 PM" sort alphabetically.
+        $timeDims = ['hour', 'date', 'week', 'day_of_week'];
+        $sortByGroup = ($sort === 'group' || $sort === 'name')
+            && in_array($groupBy, $timeDims, true);
+        $sortKey = ($sort === 'group' || $sort === 'name')
+            ? ($sortByGroup ? 'group' : 'name')
+            : $sort;
+        $orderDir = strtolower($order) === 'asc' ? 1 : -1;
+        usort($rows, static function (array $a, array $b) use ($sortKey, $sortByGroup, $orderDir): int {
+            if ($sortByGroup || $sortKey === 'group') {
+                return CampaignStatsExpressions::compareBreakdownRowsByGroup($a, $b) * $orderDir;
+            }
             $av = $a[$sortKey] ?? $a['clicks'] ?? 0;
             $bv = $b[$sortKey] ?? $b['clicks'] ?? 0;
-            if (is_string($av) || is_string($bv)) {
-                $cmp = strcasecmp((string) $av, (string) $bv);
-            } else {
-                $cmp = $av <=> $bv;
+            if ($av == $bv) {
+                return CampaignStatsExpressions::compareBreakdownRowsByGroup($a, $b) * $orderDir;
             }
+            $cmp = CampaignStatsExpressions::compareSortKeys($av, $bv);
 
-            return $order === 'asc' ? $cmp : -$cmp;
+            return $cmp * $orderDir;
         });
 
         $total = count($rows);
@@ -562,7 +582,7 @@ final class CampaignStatsMultiService
         $convSql = "
             SELECT cl.campaign_id AS group_key,
                    COUNT(*) AS conversions,
-                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$included}{$filterSql}
@@ -885,7 +905,7 @@ final class CampaignStatsMultiService
         $includedSql = $hasExclusionFlag ? ' AND cl.exclude_from_stats = 0' : '';
         $convSql = "
             SELECT COUNT(*) AS conversions,
-                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}
@@ -1085,7 +1105,7 @@ final class CampaignStatsMultiService
         $convSql = "
             SELECT {$convHourExpr} AS hour,
                    COUNT(*) AS conversions,
-                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?
@@ -1235,5 +1255,10 @@ final class CampaignStatsMultiService
             'label' => (string) ($labels[$idx] ?? ''),
             'profit' => round($extreme, 2),
         ];
+    }
+
+    private function conversionAmountSql(string $alias = 'cv'): string
+    {
+        return \SimpleKuma\Tracking\ConversionRevenue::amountSql($this->db, $alias);
     }
 }

@@ -17,11 +17,22 @@ class ApiRateLimiter
 
     public static function check(mysqli $db, int $apiKeyId): void
     {
+        if (!self::allow($db, $apiKeyId)) {
+            Response::error('Rate limit exceeded. Max ' . self::LIMIT . ' requests per minute.', 429, 'rate_limit');
+        }
+    }
+
+    /**
+     * Consume one request against the per-key window. Returns false when over limit.
+     * Used by REST (via check) and MCP (non-exiting auth).
+     */
+    public static function allow(mysqli $db, int $apiKeyId): bool
+    {
         if (!$db->query("SHOW TABLES LIKE 'api_rate_limit_buckets'")->num_rows) {
             self::ensureTable($db);
         }
 
-        $windowStart = (int)(floor(time() / self::WINDOW_SECONDS) * self::WINDOW_SECONDS);
+        $windowStart = (int) (floor(time() / self::WINDOW_SECONDS) * self::WINDOW_SECONDS);
 
         $stmt = $db->prepare(
             "INSERT INTO api_rate_limit_buckets (api_key_id, window_start, request_count)
@@ -37,11 +48,9 @@ class ApiRateLimiter
         );
         $check->bind_param('ii', $apiKeyId, $windowStart);
         $check->execute();
-        $count = (int)($check->get_result()->fetch_assoc()['request_count'] ?? 0);
+        $count = (int) ($check->get_result()->fetch_assoc()['request_count'] ?? 0);
 
-        if ($count > self::LIMIT) {
-            Response::error('Rate limit exceeded. Max ' . self::LIMIT . ' requests per minute.', 429, 'rate_limit');
-        }
+        return $count <= self::LIMIT;
     }
 
     private static function ensureTable(mysqli $db): void

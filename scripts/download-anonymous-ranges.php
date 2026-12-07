@@ -113,63 +113,78 @@ $jobs = [
         );
     },
     'AWS' => static function () use ($handle, &$written): void {
-        $json = json_decode(httpGet('https://ip-ranges.amazonaws.com/ip-ranges.json'), true);
-        if (!is_array($json)) {
-            throw new RuntimeException('AWS JSON was not an object');
-        }
-        $lines = '';
-        foreach ($json['prefixes'] ?? [] as $row) {
-            if (is_array($row) && isset($row['ip_prefix']) && is_string($row['ip_prefix'])) {
-                $lines .= $row['ip_prefix'] . "\n";
+        $cloudMirror = 'https://cloud-ip-ranges.com/download/';
+        try {
+            $json = json_decode(httpGet('https://ip-ranges.amazonaws.com/ip-ranges.json'), true);
+            if (!is_array($json)) {
+                throw new RuntimeException('AWS JSON was not an object');
             }
-        }
-        foreach ($json['ipv6_prefixes'] ?? [] as $row) {
-            if (is_array($row) && isset($row['ipv6_prefix']) && is_string($row['ipv6_prefix'])) {
-                $lines .= $row['ipv6_prefix'] . "\n";
+            $lines = '';
+            foreach ($json['prefixes'] ?? [] as $row) {
+                if (is_array($row) && isset($row['ip_prefix']) && is_string($row['ip_prefix'])) {
+                    $lines .= $row['ip_prefix'] . "\n";
+                }
             }
+            foreach ($json['ipv6_prefixes'] ?? [] as $row) {
+                if (is_array($row) && isset($row['ipv6_prefix']) && is_string($row['ipv6_prefix'])) {
+                    $lines .= $row['ipv6_prefix'] . "\n";
+                }
+            }
+            appendCidrs($handle, $lines, $written);
+        } catch (Throwable $e) {
+            appendCidrs($handle, httpGet($cloudMirror . 'aws.txt'), $written);
         }
-        appendCidrs($handle, $lines, $written);
     },
     'Google Cloud' => static function () use ($handle, &$written): void {
-        $json = json_decode(httpGet('https://www.gstatic.com/ipranges/cloud.json'), true);
-        if (!is_array($json)) {
-            throw new RuntimeException('Google Cloud JSON was not an object');
-        }
-        $lines = '';
-        foreach ($json['prefixes'] ?? [] as $row) {
-            if (!is_array($row)) {
-                continue;
+        $cloudMirror = 'https://cloud-ip-ranges.com/download/';
+        try {
+            $json = json_decode(httpGet('https://www.gstatic.com/ipranges/cloud.json'), true);
+            if (!is_array($json)) {
+                throw new RuntimeException('Google Cloud JSON was not an object');
             }
-            foreach (['ipv4Prefix', 'ipv6Prefix'] as $key) {
-                if (isset($row[$key]) && is_string($row[$key])) {
-                    $lines .= $row[$key] . "\n";
+            $lines = '';
+            foreach ($json['prefixes'] ?? [] as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                foreach (['ipv4Prefix', 'ipv6Prefix'] as $key) {
+                    if (isset($row[$key]) && is_string($row[$key])) {
+                        $lines .= $row[$key] . "\n";
+                    }
                 }
             }
+            appendCidrs($handle, $lines, $written);
+        } catch (Throwable $e) {
+            appendCidrs($handle, httpGet($cloudMirror . 'google-cloud.txt'), $written);
         }
-        appendCidrs($handle, $lines, $written);
     },
     'Azure' => static function () use ($handle, &$written): void {
-        $page = httpGet('https://www.microsoft.com/en-us/download/confirmation.aspx?id=56519');
-        if (!preg_match('#https://download\.microsoft\.com/[^"\']+ServiceTags_Public_[0-9]+\.json#', $page, $match)) {
-            throw new RuntimeException('Azure service-tag download link was not on the confirmation page');
-        }
-        $json = json_decode(httpGet($match[0]), true);
-        if (!is_array($json)) {
-            throw new RuntimeException('Azure JSON was not an object');
-        }
-        $lines = '';
-        foreach ($json['values'] ?? [] as $value) {
-            $prefixes = $value['properties']['addressPrefixes'] ?? null;
-            if (!is_array($prefixes)) {
-                continue;
+        $cloudMirror = 'https://cloud-ip-ranges.com/download/';
+        try {
+            $page = httpGet('https://www.microsoft.com/en-us/download/confirmation.aspx?id=56519');
+            if (!preg_match('#https://download\.microsoft\.com/[^"\']+ServiceTags_Public_[0-9]+\.json#', $page, $match)) {
+                throw new RuntimeException('Azure service-tag download link was not on the confirmation page');
             }
-            foreach ($prefixes as $prefix) {
-                if (is_string($prefix)) {
-                    $lines .= $prefix . "\n";
+            $json = json_decode(httpGet($match[0]), true);
+            if (!is_array($json)) {
+                throw new RuntimeException('Azure JSON was not an object');
+            }
+            $lines = '';
+            foreach ($json['values'] ?? [] as $value) {
+                $prefixes = $value['properties']['addressPrefixes'] ?? null;
+                if (!is_array($prefixes)) {
+                    continue;
+                }
+                foreach ($prefixes as $prefix) {
+                    if (is_string($prefix)) {
+                        $lines .= $prefix . "\n";
+                    }
                 }
             }
+            appendCidrs($handle, $lines, $written);
+        } catch (Throwable $e) {
+            appendCidrs($handle, httpGet($cloudMirror . 'azure.txt'), $written);
         }
-        appendCidrs($handle, $lines, $written);
     },
     'DigitalOcean' => static function () use ($handle, &$written): void {
         $base = 'https://raw.githubusercontent.com/lord-alfred/ipranges/main/digitalocean/';

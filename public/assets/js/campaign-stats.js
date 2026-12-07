@@ -1485,57 +1485,52 @@
         a.click();
     }
 
+    function mapBreakdownRowForCsv(row) {
+        return {
+            name: row.name || row.group,
+            dim_values: row.dim_values || [],
+            clicks: row.clicks,
+            lp_clicks: row.lp_clicks,
+            action_clicks: row.action_clicks,
+            direct_clicks: row.direct_clicks,
+            ctr: row.ctr != null ? row.ctr : rowCtr(row),
+            conversions: row.conversions,
+            optins: row.optins || 0,
+            conversion_rate: row.conversion_rate,
+            cost: row.cost,
+            revenue: row.revenue,
+            profit: row.profit,
+            roi: row.roi,
+            bot_pct: row.bot_pct != null ? row.bot_pct : 0,
+            bot_clicks: row.bot_clicks || 0,
+            meta_impressions: row.meta_impressions,
+            meta_reach: row.meta_reach,
+            meta_clicks: row.meta_clicks,
+            meta_ctr: row.meta_ctr,
+            meta_cpc: row.meta_cpc,
+            meta_cpm: row.meta_cpm,
+            meta_spend: row.meta_spend,
+        };
+    }
+
     async function fetchAllBreakdownRows() {
-        const all = [];
-        let page = 1;
-        let total = 0;
         const sortParams = breakdownSortParams();
-
-        do {
-            const data = await fetchJson({
-                ...baseParams(),
-                action: 'breakdown',
-                dimensions: state.dimensions.join(','),
-                parent_path: '[]',
-                layout: state.layout,
-                page,
-                per_page: 200,
-                sort: sortParams.sort,
-                order: sortParams.order,
-                meta_delivery: wantsMetaDelivery() ? '1' : '0',
-            });
-            total = data.total ?? 0;
-            (data.rows || []).forEach((row) => {
-                all.push({
-                    name: row.name || row.group,
-                    dim_values: row.dim_values || [],
-                    clicks: row.clicks,
-                    lp_clicks: row.lp_clicks,
-                    action_clicks: row.action_clicks,
-                    direct_clicks: row.direct_clicks,
-                    ctr: row.ctr != null ? row.ctr : rowCtr(row),
-                    conversions: row.conversions,
-                    optins: row.optins || 0,
-                    conversion_rate: row.conversion_rate,
-                    cost: row.cost,
-                    revenue: row.revenue,
-                    profit: row.profit,
-                    roi: row.roi,
-                    bot_pct: row.bot_pct != null ? row.bot_pct : 0,
-                    bot_clicks: row.bot_clicks || 0,
-                    meta_impressions: row.meta_impressions,
-                    meta_reach: row.meta_reach,
-                    meta_clicks: row.meta_clicks,
-                    meta_ctr: row.meta_ctr,
-                    meta_cpc: row.meta_cpc,
-                    meta_cpm: row.meta_cpm,
-                    meta_spend: row.meta_spend,
-                });
-            });
-            page += 1;
-        } while (all.length < total);
-
-        return all;
+        // One-shot export: server aggregates once and returns the full row set
+        // (avoids N× full Date×Zone recomputes from paging per_page=200).
+        const data = await fetchJson({
+            ...baseParams(),
+            action: 'breakdown',
+            dimensions: state.dimensions.join(','),
+            parent_path: '[]',
+            layout: state.layout,
+            page: 1,
+            per_page: 50000,
+            export: '1',
+            sort: sortParams.sort,
+            order: sortParams.order,
+            meta_delivery: wantsMetaDelivery() ? '1' : '0',
+        });
+        return (data.rows || []).map(mapBreakdownRowForCsv);
     }
 
     function renderOverviewEfficiency(data) {

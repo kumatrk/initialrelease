@@ -14,6 +14,7 @@
     # REST API v1 front controller (directory-relative: api/ prefix already stripped)
     RewriteCond %{REQUEST_URI} !/api/v1/index\.php
     RewriteRule ^v1(/.*)?$ v1/index.php [L,QSA]
+    RewriteRule ^mcp/?$ mcp.php [L,QSA]
 
     RewriteRule ^google-conversions\.csv$ google-conversions.php [L,QSA]
 </IfModule>

@@ -166,7 +166,20 @@ class Redirector
             // For rule redirects, we can't determine if it's an offer, so leave lp_click as false
             $cost = $this->captureCost($campaign, $params, $detectedTrafficSourceId, $trafficSourceConfig);
             $slugId = isset($campaign['slug_id']) ? (int)$campaign['slug_id'] : null;
-            $visit = $this->storeClick($campaign['id'], $clickId, $params, $cost, $campaign, false, null, null, $detectedTrafficSourceId, $slugId, true);
+            $visit = $this->storeClick(
+                $campaign['id'],
+                $clickId,
+                $params,
+                $cost,
+                $campaign,
+                false,
+                null,
+                null,
+                $detectedTrafficSourceId,
+                $slugId,
+                true,
+                ['kind' => ClickExit::KIND_REDIRECT_RULE, 'url' => $ruleRedirect]
+            );
             $this->redirectUnlessBotRoute($campaign, $visit, $ruleRedirect, null);
             return;
         }
@@ -189,12 +202,29 @@ class Redirector
             
             // Store click even though no destination (for tracking purposes)
             $slugId = isset($campaign['slug_id']) ? (int)$campaign['slug_id'] : null;
-            $visit = $this->storeClick($campaign['id'], $clickId, $params, $cost, $campaign, false, null, null, $detectedTrafficSourceId, $slugId);
+            $visit = $this->storeClick(
+                $campaign['id'],
+                $clickId,
+                $params,
+                $cost,
+                $campaign,
+                false,
+                null,
+                null,
+                $detectedTrafficSourceId,
+                $slugId,
+                false,
+                ['kind' => ClickExit::KIND_NO_DESTINATION]
+            );
             if (BotRoute::applies($campaign, $visit)) {
                 BotRoute::respond($campaign);
             }
             $lastResort = \SimpleKuma\Guard\GrizzlyGuardCampaign::lastResortUrl($campaign);
             if ($lastResort !== null) {
+                ClickExit::updateStored($this->db, $clickId, ClickExit::resolve([
+                    'kind' => ClickExit::KIND_LAST_RESORT,
+                    'url' => $lastResort,
+                ], null));
                 KumaHopRedirect::redirect($lastResort, null);
                 return;
             }
@@ -228,7 +258,25 @@ class Redirector
             if ($ruleRedirect) {
                 // Store click before redirect
                 $slugId = isset($campaign['slug_id']) ? (int)$campaign['slug_id'] : null;
-                $visit = $this->storeClick($campaign['id'], $clickId, $params, $cost, $campaign, $isDirectToOffer, $offerId, $landingPageId, $detectedTrafficSourceId, $slugId, true);
+                $visit = $this->storeClick(
+                    $campaign['id'],
+                    $clickId,
+                    $params,
+                    $cost,
+                    $campaign,
+                    $isDirectToOffer,
+                    $offerId,
+                    $landingPageId,
+                    $detectedTrafficSourceId,
+                    $slugId,
+                    true,
+                    [
+                        'kind' => ClickExit::KIND_REDIRECT_RULE,
+                        'url' => $ruleRedirect,
+                        'offer_id' => $offerId,
+                        'landing_page_id' => $landingPageId,
+                    ]
+                );
                 $this->redirectUnlessBotRoute(
                     $campaign,
                     $visit,
@@ -241,7 +289,25 @@ class Redirector
 
         // Store click in database (async would be better for performance)
         $slugId = isset($campaign['slug_id']) ? (int)$campaign['slug_id'] : null;
-        $visit = $this->storeClick($campaign['id'], $clickId, $params, $cost, $campaign, $isDirectToOffer, $offerId, $landingPageId, $detectedTrafficSourceId, $slugId);
+        $visit = $this->storeClick(
+            $campaign['id'],
+            $clickId,
+            $params,
+            $cost,
+            $campaign,
+            $isDirectToOffer,
+            $offerId,
+            $landingPageId,
+            $detectedTrafficSourceId,
+            $slugId,
+            false,
+            [
+                'kind' => $isDirectToOffer ? ClickExit::KIND_OFFER : ClickExit::KIND_LANDING,
+                'url' => $destination,
+                'offer_id' => $offerId,
+                'landing_page_id' => $landingPageId,
+            ]
+        );
         if (BotRoute::applies($campaign, $visit)) {
             BotRoute::respond($campaign);
         }
@@ -1238,117 +1304,18 @@ class Redirector
             
             $this->debugLog("Rule #" . ($ruleIndex + 1) . " applies to execution point '{$executionPoint}' - evaluating");
 
-            // Get token display name from rule
-            $tokenDisplayName = $rule['token_name'] ?? '';
-            if (empty($tokenDisplayName)) {
-                continue;
-            }
-            
-            // Get token value based on token type
-            $tokenValue = '';
-            if (isset($tokenMap[$tokenDisplayName])) {
-                $tokenInfo = $tokenMap[$tokenDisplayName];
-                $this->debugLog("Token '{$tokenDisplayName}' found in map. Type: {$tokenInfo['type']}, Info: " . json_encode($tokenInfo));
-                
-                if ($tokenInfo['type'] === 'custom' || $tokenInfo['type'] === 'traffic_source') {
-                    // Get from params using parameter name
-                    $paramName = $tokenInfo['param'];
-                    // Try exact match first
-                    $tokenValue = $params[$paramName] ?? '';
-                    
-                    // If empty, try common variations
-                    if (empty($tokenValue) && !isset($params[$paramName])) {
-                        // Try parameter + '_id' suffix (e.g., 'ad' -> 'ad_id', 'placement' -> 'placement_id')
-                        $paramNameWithId = $paramName . '_id';
-                        if (isset($params[$paramNameWithId])) {
-                            $tokenValue = $params[$paramNameWithId];
-                            $this->debugLog("Token '{$tokenDisplayName}': Tried param '{$paramName}', found value in '{$paramNameWithId}': '{$tokenValue}'");
-                        } else {
-                            // Try common parameter name mappings
-                            $commonMappings = [
-                                'campid' => ['campaign_id', 'campaign'],
-                                'adgroup' => ['adset_id', 'adset', 'ad_group_id'],
-                                'bann' => ['ad_id', 'ad', 'banner_id'],
-                                'subid' => ['sub_id', 'sub'],
-                                'zoneid' => ['zone_id', 'zone'],
-                                'itemid' => ['item_id', 'item'],
-                                'prodid' => ['product_id', 'product'],
-                                'targetid' => ['target_id', 'target'],
-                                'dev' => ['device', 'device_id'],
-                                'brw' => ['browser', 'browser_id'],
-                                'os' => ['os', 'os_id'],
-                                'ctry' => ['country', 'country_id'],
-                                'regi' => ['region', 'region_id'],
-                                'conn' => ['connection', 'connection_id'],
-                                'acti' => ['activity', 'activity_id'],
-                                'ztp' => ['zone_type', 'zone_type_id'],
-                            ];
-                            
-                            if (isset($commonMappings[$paramName])) {
-                                foreach ($commonMappings[$paramName] as $mappedParam) {
-                                    if (isset($params[$mappedParam])) {
-                                        $tokenValue = $params[$mappedParam];
-                                        $this->debugLog("Token '{$tokenDisplayName}': Tried param '{$paramName}', found value in mapped param '{$mappedParam}': '{$tokenValue}'");
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    
-                    // Log available params for debugging if still empty
-                    if (empty($tokenValue)) {
-                        $availableParams = array_keys($params);
-                        $this->debugLog("Token '{$tokenDisplayName}' is custom/traffic_source. Param: '{$paramName}', Value from params: '(empty)'. Available params: " . implode(', ', $availableParams));
-                    } else {
-                        $this->debugLog("Token '{$tokenDisplayName}' is custom/traffic_source. Param: '{$paramName}', Value from params: '{$tokenValue}'");
-                    }
-                } elseif ($tokenInfo['type'] === 'builtin') {
-                    // Get from enriched built-in values
-                    $column = $tokenInfo['column'];
-                    $this->debugLog("Token '{$tokenDisplayName}' is builtin. Column: '{$column}'");
-                    $this->debugLog("Built-in values array keys: " . implode(', ', array_keys($builtInValues)));
-                    $this->debugLog("Built-in values array: " . json_encode($builtInValues));
-                    $tokenValue = $builtInValues[$column] ?? '';
-                    $this->debugLog("Token value retrieved from builtInValues[{$column}]: '" . ($tokenValue ?: '(empty)') . "'");
-                }
-            } else {
-                // Token not found in map - log for debugging
-                $this->debugLog("Redirect rule: Token '{$tokenDisplayName}' not found in token map. Available tokens: " . implode(', ', array_keys($tokenMap)));
-                continue;
-            }
-            
-            // Convert to string and trim (handle null/empty cases)
-            $tokenValue = trim((string)$tokenValue);
-            $operator = $rule['operator'] ?? '';
-            $this->debugLog("Token value after trim: '" . ($tokenValue !== '' ? $tokenValue : '(empty)') . "'");
-
-            // Missing URL params must still be evaluated for not_equals / not_in_list
-            if ($tokenValue === '' && !RedirectRuleOperators::evaluateEmptyToken($operator)) {
-                $this->debugLog("Redirect rule: Token '{$tokenDisplayName}' has empty value. Rule skipped. TokenInfo: " . json_encode($tokenInfo ?? []));
-                continue;
-            }
-
-            // Get rule values
-            $ruleValue = (string) ($rule['value'] ?? '');
-            $caseSensitive = !empty($rule['case_sensitive']);
-
-            // Normalize for case-insensitive comparison
-            if (!$caseSensitive) {
-                $tokenValue = mb_strtolower($tokenValue);
-                $ruleValue = mb_strtolower($ruleValue);
-            }
-
-            $matches = RedirectRuleOperators::matches($operator, $tokenValue, $ruleValue);
-            
-            // Debug logging for rule evaluation
+            // AND all conditions (legacy single-condition rules normalize to one entry).
+            $matches = RedirectRuleEvaluator::ruleMatches(
+                is_array($rule) ? $rule : [],
+                $tokenMap,
+                $builtInValues,
+                $params
+            );
+            $condCount = count(RedirectRuleConditions::fromRule(is_array($rule) ? $rule : []));
             $this->debugLog(sprintf(
-                "Redirect rule check: Token='%s', Value='%s', Operator='%s', RuleValue='%s', CaseSensitive=%s, Matches=%s",
-                $tokenDisplayName,
-                $tokenValue,
-                $operator,
-                $ruleValue,
-                $caseSensitive ? 'yes' : 'no',
+                "Redirect rule #%d AND check: conditions=%d, Matches=%s",
+                $ruleIndex + 1,
+                $condCount,
                 $matches ? 'yes' : 'no'
             ));
 
@@ -1406,13 +1373,26 @@ class Redirector
     }
 
     /**
-     * Store click in database
-     */
-    /**
+     * Store click in database.
+     *
+     * @param array{kind?: string, url?: ?string, offer_id?: int|null, landing_page_id?: int|null}|null $liveExit
      * @return array{classification: string, exclude_from_stats: bool, connection_type: ?string}
      */
-    private function storeClick(int $campaignId, string $clickId, array $params, ?array $cost, array $campaign = [], bool $isDirectToOffer = false, ?int $offerId = null, ?int $landingPageId = null, ?int $trafficSourceId = null, ?int $slugId = null, bool $isRedirectRuleMatch = false): array
-        {
+    private function storeClick(
+        int $campaignId,
+        string $clickId,
+        array $params,
+        ?array $cost,
+        array $campaign = [],
+        bool $isDirectToOffer = false,
+        ?int $offerId = null,
+        ?int $landingPageId = null,
+        ?int $trafficSourceId = null,
+        ?int $slugId = null,
+        bool $isRedirectRuleMatch = false,
+        ?array $liveExit = null
+    ): array {
+
             // Get real IP address
             $ip = $_SERVER['REMOTE_ADDR'] ?? null;
             
@@ -1495,6 +1475,26 @@ class Redirector
                     ? $geoData['connection_type']
                     : null,
             ];
+
+            $live = is_array($liveExit) ? $liveExit : [];
+            if (!isset($live['kind'])) {
+                if ($isRedirectRuleMatch) {
+                    $live['kind'] = ClickExit::KIND_REDIRECT_RULE;
+                } elseif ($isDirectToOffer) {
+                    $live['kind'] = ClickExit::KIND_OFFER;
+                } elseif ($landingPageId) {
+                    $live['kind'] = ClickExit::KIND_LANDING;
+                } else {
+                    $live['kind'] = ClickExit::KIND_NO_DESTINATION;
+                }
+            }
+            if (!array_key_exists('offer_id', $live)) {
+                $live['offer_id'] = $offerId;
+            }
+            if (!array_key_exists('landing_page_id', $live)) {
+                $live['landing_page_id'] = $landingPageId;
+            }
+            $extraData['exit'] = ClickExit::resolve($live, BotRoute::decision($campaign, $visit));
             
             // Capture Facebook cookies (_fbc and _fbp) for Conversions API
             // Meta's best practice: Use _fbc cookie directly if available
@@ -1886,7 +1886,14 @@ class Redirector
     /**
      * Bot detection toggles (one settings query; defaults keep known bots out of stats).
      *
-     * @return array{enabled: bool, exclude_known: bool, exclude_suspected: bool, check_headers: bool}
+     * @return array{
+     *   enabled: bool,
+     *   exclude_known: bool,
+     *   exclude_suspected: bool,
+     *   check_headers: bool,
+     *   check_chrome_fingerprint: bool,
+     *   headers_available: bool
+     * }
      */
     private function getBotDetectionOptions(): array
     {
@@ -1904,6 +1911,9 @@ class Redirector
             'exclude_known' => ($vals['bot_exclude_known_from_stats'] ?? '1') === '1',
             'exclude_suspected' => ($vals['bot_exclude_suspected_from_stats'] ?? '0') === '1',
             'check_headers' => false,
+            // Origin browser request: cheap Chrome Client-Hints / Sec-Fetch fingerprint.
+            'check_chrome_fingerprint' => true,
+            'headers_available' => true,
         ];
     }
 

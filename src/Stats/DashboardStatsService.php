@@ -677,7 +677,7 @@ final class DashboardStatsService
         $convWhere = \SimpleKuma\Tracking\ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
         $convSql = "
             SELECT COUNT(*) AS conversions,
-                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             {$convStatusJoin}
@@ -1012,7 +1012,7 @@ final class DashboardStatsService
                 SELECT
                     cl.campaign_id,
                     COUNT(*) AS conversions,
-                    COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                    COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
                 FROM clicks cl
                 INNER JOIN conversions cv ON cv.click_id = cl.click_id
                 WHERE cl.ts >= ? AND cl.ts <= ?
@@ -1215,7 +1215,7 @@ final class DashboardStatsService
             $convSql = "
                 SELECT HOUR(cl.ts_hour) AS hour,
                        COUNT(*) AS conversions,
-                       COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                       COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
                 FROM clicks cl
                 INNER JOIN conversions cv ON cv.click_id = cl.click_id
                 WHERE cl.ts >= ? AND cl.ts <= ?
@@ -1279,7 +1279,7 @@ final class DashboardStatsService
             $convSql = "
                 SELECT {$hourExpr} AS hour,
                        COUNT(*) AS conversions,
-                       COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                       COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
                 FROM clicks cl
                 INNER JOIN conversions cv ON cv.click_id = cl.click_id
                 WHERE cl.ts >= ? AND cl.ts < ?
@@ -1454,7 +1454,7 @@ final class DashboardStatsService
         $convSql = "
             SELECT {$dayExpr} AS day,
                    COUNT(*) AS conversions,
-                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
             FROM clicks cl
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.ts >= ? AND cl.ts <= ?
@@ -1483,5 +1483,10 @@ final class DashboardStatsService
             'conversions' => array_values($convMap),
             'revenue' => array_values($revMap),
         ];
+    }
+
+    private function conversionAmountSql(string $alias = 'cv'): string
+    {
+        return \SimpleKuma\Tracking\ConversionRevenue::amountSql($this->db, $alias);
     }
 }

@@ -55,6 +55,45 @@ $apiTableMissing = !$apiKeyEntity->tableExists();
     </div>
 </div>
 
+<?php
+$mcpUrl = preg_replace('#/api/v1/?$#', '/api/mcp', rtrim($apiBaseUrl, '/'));
+if (!is_string($mcpUrl) || $mcpUrl === '' || $mcpUrl === rtrim($apiBaseUrl, '/')) {
+    $mcpUrl = rtrim((string) (defined('APP_BASE_URL') ? APP_BASE_URL : ''), '/') . '/api/mcp';
+}
+?>
+<div class="card api-page-card" id="api-mcp-section">
+    <div class="card-header">
+        <h2 class="card-title">MCP (agents)</h2>
+    </div>
+    <div class="card-body">
+        <p style="color: #666; margin: 0 0 16px 0; font-size: 14px;">
+            Remote MCP for Cursor / Claude-style agents. Same Bearer API keys and permissions as REST.
+            Curated tools only (catalog, campaigns, stats, clicks, conversions, set status). No DELETE via MCP.
+        </p>
+        <div class="api-base-url-box">
+            <span class="api-base-url-label">MCP URL</span>
+            <code id="api-mcp-url" class="api-code-inline"><?= htmlspecialchars($mcpUrl) ?></code>
+            <button type="button" class="btn btn-secondary api-copy-btn" data-copy-target="api-mcp-url">Copy</button>
+        </div>
+        <p style="color: #666; margin: 16px 0 8px 0; font-size: 13px;">
+            Example Cursor <code>mcp.json</code> entry (paste your key; never commit it):
+        </p>
+        <pre class="api-code-block" id="api-mcp-cursor-snippet">{
+  "kuma": {
+    "url": "<?= htmlspecialchars($mcpUrl) ?>",
+    "headers": {
+      "Authorization": "Bearer kuma_YOUR_API_KEY"
+    }
+  }</pre>
+        <p style="color: #666; margin: 16px 0 0 0; font-size: 13px;">
+            On nginx, add (Apache already rewrites <code>/api/mcp</code>):
+        </p>
+        <pre class="api-code-block" style="margin-top: 8px;">location ^~ /api/mcp {
+    rewrite ^/api/mcp/?$ /api/mcp.php?$query_string last;
+}</pre>
+    </div>
+</div>
+
 <?php if ($apiTableMissing): ?>
 <div class="card api-page-card api-page-card--migration">
     <div class="card-body">

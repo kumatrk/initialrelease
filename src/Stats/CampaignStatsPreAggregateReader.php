@@ -606,7 +606,7 @@ final class CampaignStatsPreAggregateReader
 
     /**
      * Flat multi-dim from clicks_daily_summary grain only (date/week/dow + offer + landing).
-     * Token / geo / hour combos are not eligible — callers must use lean/raw.
+     * Token / geo / hour combos are not eligible — callers must use lean/raw or token-daily flat.
      *
      * @param list<string> $dimensions
      */
@@ -626,6 +626,36 @@ final class CampaignStatsPreAggregateReader
         }
 
         return true;
+    }
+
+    /**
+     * Flat Date|Week|DoW + one traffic-source token (e.g. Zone ID) from clicks_stats_by_token_daily.
+     *
+     * @param list<string> $dimensions
+     */
+    public function canUseFlatTokenDailyBreakdown(array $dimensions, CampaignStatsQueryFilters $filters): bool
+    {
+        if (!$this->tokenDailyTableExists() || $filters->requiresScopedCost() || $filters->hasTokenFilter()) {
+            return false;
+        }
+        if (count($dimensions) !== 2) {
+            return false;
+        }
+
+        $timeDims = ['date' => true, 'week' => true, 'day_of_week' => true];
+        $timeCount = 0;
+        $tokenCount = 0;
+        foreach ($dimensions as $dim) {
+            if (isset($timeDims[$dim])) {
+                $timeCount++;
+            } elseif ($this->isTokenDimensionKey($dim)) {
+                $tokenCount++;
+            } else {
+                return false;
+            }
+        }
+
+        return $timeCount === 1 && $tokenCount === 1;
     }
 
     /**
@@ -741,6 +771,128 @@ final class CampaignStatsPreAggregateReader
             $direct = (int)($row['direct_clicks'] ?? 0);
             $formatted['direct_clicks'] = $direct;
             $formatted['action_clicks'] = (int)($row['lp_clicks'] ?? 0) + $direct;
+            $formatted['dim_values'] = $dimValues;
+            $rows[] = $formatted;
+        }
+        $stmt->close();
+
+        return $rows;
+    }
+
+    /**
+     * Flat Date|Week|DoW × token_value from clicks_stats_by_token_daily (Zone ID etc.).
+     *
+     * @param list<string> $dimensions
+     * @return list<array<string, mixed>>|null
+     */
+    public function queryFlatTokenDailyBreakdown(
+        int $campaignId,
+        array $dimensions,
+        string $dateFrom,
+        string $dateTo,
+        CampaignStatsQueryFilters $filters
+    ): ?array {
+        if (!$this->canUseFlatTokenDailyBreakdown($dimensions, $filters)) {
+            return null;
+        }
+
+        $timeDim = null;
+        $tokenDim = null;
+        foreach ($dimensions as $dim) {
+            if (in_array($dim, ['date', 'week', 'day_of_week'], true)) {
+                $timeDim = $dim;
+            } else {
+                $tokenDim = $dim;
+            }
+        }
+        if ($timeDim === null || $tokenDim === null) {
+            return null;
+        }
+
+        $storageParam = CampaignStatsExpressions::unwrapDimensionKey($tokenDim);
+        $optinsSel = $this->tokenDailyHasOptins() ? 'SUM(optins) AS optins,' : '0 AS optins,';
+        $botClicksSel = $this->tokenDailyHasBotClicks() ? 'SUM(bot_clicks) AS bot_clicks,' : '0 AS bot_clicks,';
+
+        if ($timeDim === 'date') {
+            $timeSelect = 'summary_date AS time_key';
+            $timeGroup = 'summary_date';
+        } elseif ($timeDim === 'week') {
+            $weekExpr = 'DATE_SUB(summary_date, INTERVAL WEEKDAY(summary_date) DAY)';
+            $timeSelect = "{$weekExpr} AS time_key";
+            $timeGroup = $weekExpr;
+        } else {
+            $dowExpr = 'WEEKDAY(summary_date)';
+            $timeSelect = "CAST({$dowExpr} AS CHAR) AS time_key";
+            $timeGroup = $dowExpr;
+        }
+
+        $sql = "
+            SELECT {$timeSelect},
+                   token_value AS token_key,
+                   SUM(visitors) AS clicks,
+                   SUM(lp_clicks) AS lp_clicks,
+                   SUM(conversions) AS conversions,
+                   {$optinsSel}
+                   {$botClicksSel}
+                   SUM(cost) AS cost,
+                   SUM(revenue) AS revenue
+            FROM clicks_stats_by_token_daily
+            WHERE campaign_id = ? AND summary_date >= ? AND summary_date <= ? AND token_param = ?
+        ";
+        $types = 'isss';
+        $params = [$campaignId, $dateFrom, $dateTo, $storageParam];
+
+        if ($filters->trafficSourceId !== null) {
+            // trafficSourceId alone would trip requiresScopedCost — kept for future relaxed callers.
+            $sql .= ' AND traffic_source_id = ?';
+            $types .= 'i';
+            $params[] = $filters->trafficSourceId;
+        }
+
+        $sql .= " GROUP BY {$timeGroup}, token_value";
+
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return null;
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $result = $stmt->get_result();
+
+        $rows = [];
+        while ($row = $result->fetch_assoc()) {
+            $timeKey = (string) ($row['time_key'] ?? 'N/A');
+            $tokenKey = (string) ($row['token_key'] ?? 'N/A');
+            $timeLabel = $timeKey;
+            if ($timeDim === 'day_of_week' && ctype_digit($timeKey)) {
+                $timeLabel = CampaignStatsExpressions::formatDayOfWeekLabel((int) $timeKey);
+            }
+
+            $dimValues = [];
+            $keyParts = [];
+            $nameParts = [];
+            foreach ($dimensions as $dim) {
+                if ($dim === $timeDim) {
+                    $dimValues[] = ['dimension' => $dim, 'key' => $timeKey, 'name' => $timeLabel];
+                    $keyParts[] = $timeKey;
+                    $nameParts[] = $timeLabel;
+                } else {
+                    $dimValues[] = ['dimension' => $dim, 'key' => $tokenKey, 'name' => $tokenKey];
+                    $keyParts[] = $tokenKey;
+                    $nameParts[] = $tokenKey;
+                }
+            }
+
+            $compositeKey = implode("\x1f", $keyParts);
+            $formatted = CampaignStatsExpressions::formatMetricsRow(
+                $compositeKey,
+                implode(' › ', $nameParts),
+                $row
+            );
+            $formatted['group_key'] = $formatted['group'];
+            $formatted['name'] = $formatted['group_label'] ?? implode(' › ', $nameParts);
+            $formatted['direct_clicks'] = 0;
+            $formatted['action_clicks'] = (int) ($row['lp_clicks'] ?? 0);
             $formatted['dim_values'] = $dimValues;
             $rows[] = $formatted;
         }

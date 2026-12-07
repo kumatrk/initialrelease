@@ -19,6 +19,7 @@ class ClickTokenReplacer
      * - {campaign_id} - Campaign ID
      * - {campaign_key} - Campaign key (friendly identifier)
      * - {campaign_name} - Campaign name
+     * - {lp_id} - Landing page database ID (empty on direct-to-offer)
      * - {location} - Country code
      * - {state} - State/region
      * - {city} - City name
@@ -114,6 +115,12 @@ class ClickTokenReplacer
             }
         }
 
+        // Landing page ID: numeric when the click came through an LP; empty on DTO / no LP.
+        $lpIdRaw = $click['landing_page_id'] ?? null;
+        $lpId = ($lpIdRaw !== null && $lpIdRaw !== '' && (int) $lpIdRaw > 0)
+            ? (string) (int) $lpIdRaw
+            : '';
+
         // Build replacement map
         $replacements = [
             // Click data
@@ -121,6 +128,7 @@ class ClickTokenReplacer
             '{campaign_id}' => (string)($campaign['id'] ?? ''),
             '{campaign_key}' => $campaign['campaign_key'] ?? '',
             '{campaign_name}' => $campaign['name'] ?? '',
+            '{lp_id}' => $lpId,
             
             // Geo data
             '{location}' => $click['country'] ?? '',
@@ -233,6 +241,7 @@ class ClickTokenReplacer
                 '{campaign_id}' => 'Campaign database ID',
                 '{campaign_key}' => 'Campaign friendly key identifier',
                 '{campaign_name}' => 'Campaign name',
+                '{lp_id}' => 'Landing page database ID (empty on direct-to-offer)',
                 '{location}' => 'Country code',
                 '{state}' => 'State/region name',
                 '{city}' => 'City name',

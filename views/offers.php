@@ -71,6 +71,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'url' => $_POST['url'] ?? '',
             'payout_type' => $_POST['payout_type'] ?? 'CPA',
             'payout_value' => isset($_POST['payout_value']) ? (float)$_POST['payout_value'] : 0,
+            'payout_currency' => strtoupper(trim((string) ($_POST['payout_currency'] ?? 'USD'))),
+            'fx_rate_to_usd' => isset($_POST['fx_rate_to_usd']) && $_POST['fx_rate_to_usd'] !== ''
+                ? (float) $_POST['fx_rate_to_usd']
+                : null,
+            'fx_rate_manual' => !empty($_POST['fx_rate_manual']) ? 1 : 0,
             'network_id' => !empty($_POST['network_id']) ? (int)$_POST['network_id'] : null,
             'url_suffix' => trim((string)($_POST['url_suffix'] ?? '')) !== '' ? trim((string)$_POST['url_suffix']) : null,
             'tags' => !empty($_POST['tags']) ? trim((string)$_POST['tags']) : null,
@@ -235,7 +240,14 @@ $db->close();
                                     </span>
                                 </td>
                                 <td style="font-weight: 600; color: #28a745;">
-                                    $<?= (function ($v) { $v = (float) $v; return ($v > 0 && $v < 1) ? rtrim(rtrim(number_format($v, 6, '.', ''), '0'), '.') : number_format($v, 2); })($off['payout_value']) ?>
+                                    <?php
+                                    $offCur = strtoupper((string) ($off['payout_currency'] ?? 'USD'));
+                                    if ($offCur === '') {
+                                        $offCur = 'USD';
+                                    }
+                                    $offAmt = (function ($v) { $v = (float) $v; return ($v > 0 && $v < 1) ? rtrim(rtrim(number_format($v, 6, '.', ''), '0'), '.') : number_format($v, 2); })($off['payout_value']);
+                                    echo htmlspecialchars($offCur === 'USD' ? ('$' . $offAmt) : ($offAmt . ' ' . $offCur));
+                                    ?>
                                 </td>
                                 <td style="max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-family: monospace;" title="<?= htmlspecialchars($off['url']) ?>">
                                     <?= htmlspecialchars($off['url']) ?>
@@ -346,7 +358,14 @@ $db->close();
                             <div style="margin-bottom: var(--spacing-sm);">
                                 <div style="font-size: 11px; color: #666; margin-bottom: 4px;"><strong>Payout Value</strong></div>
                                 <div style="font-weight: 600; font-size: 18px; color: #28a745;">
-                                    $<?= (function ($v) { $v = (float) $v; return ($v > 0 && $v < 1) ? rtrim(rtrim(number_format($v, 6, '.', ''), '0'), '.') : number_format($v, 2); })($off['payout_value']) ?>
+                                    <?php
+                                    $offCur = strtoupper((string) ($off['payout_currency'] ?? 'USD'));
+                                    if ($offCur === '') {
+                                        $offCur = 'USD';
+                                    }
+                                    $offAmt = (function ($v) { $v = (float) $v; return ($v > 0 && $v < 1) ? rtrim(rtrim(number_format($v, 6, '.', ''), '0'), '.') : number_format($v, 2); })($off['payout_value']);
+                                    echo htmlspecialchars($offCur === 'USD' ? ('$' . $offAmt) : ($offAmt . ' ' . $offCur));
+                                    ?>
                                 </div>
                             </div>
                             
@@ -451,7 +470,8 @@ $db->close();
                     <textarea name="url" 
                               id="offer_url_textarea"
                               rows="3"
-                              required 
+                              required
+                              data-token-highlight="click"
                               placeholder="https://example.com/offer?aff=123&click_id={click_id}&campaign={campaign_id}"
                               style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px; font-family: monospace; font-size: 13px;"><?= htmlspecialchars($editOffer['url'] ?? $_POST['url'] ?? '') ?></textarea>
                     <div style="font-size: 12px; color: #666; margin-top: 8px; margin-bottom: 12px;">
@@ -713,6 +733,7 @@ $db->close();
                     <input type="text" name="url_suffix" id="offer_url_suffix_input"
                            value="<?= htmlspecialchars($editOffer['url_suffix'] ?? $_POST['url_suffix'] ?? '') ?>"
                            placeholder="&subid={click_id}"
+                           data-token-highlight="click"
                            style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px; font-family: monospace; font-size: 13px;">
                     <div style="font-size: 12px; color: #666; margin-top: 4px;">Appended automatically at click time (e.g. <code>&amp;subid={click_id}</code>). Leave empty to use the Network default below. Tokens inside the suffix resolve like Offer URL tokens.</div>
                     <?php if (isset($errors['url_suffix'])): ?>
@@ -721,7 +742,20 @@ $db->close();
                 </div>
 
                 <!-- Payout Details -->
-                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin-bottom: 24px;">
+                <?php
+                $payoutCurrencyOptions = \SimpleKuma\Tracking\ConversionRevenue::COMMON_CURRENCIES;
+                $selectedPayoutCurrency = strtoupper((string) ($editOffer['payout_currency'] ?? $_POST['payout_currency'] ?? 'USD'));
+                if ($selectedPayoutCurrency === '') {
+                    $selectedPayoutCurrency = 'USD';
+                }
+                $selectedFxRate = $editOffer['fx_rate_to_usd'] ?? $_POST['fx_rate_to_usd'] ?? '';
+                $selectedFxManual = isset($_POST['fx_rate_manual'])
+                    ? (!empty($_POST['fx_rate_manual']) ? 1 : 0)
+                    : (int) ($editOffer['fx_rate_manual'] ?? 0);
+                $offersCsrf = Csrf::ensureToken();
+                $fxApiUrl = rtrim((string) (defined('APP_BASE_URL') ? APP_BASE_URL : ''), '/') . '/api-fx-rate.php';
+                ?>
+                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 16px; margin-bottom: 12px;">
                     <div>
                         <label style="display: block; font-weight: 600; margin-bottom: 8px;">
                             Payout Type <span style="color: #d32f2f;">*</span>
@@ -747,16 +781,38 @@ $db->close();
                         <label style="display: block; font-weight: 600; margin-bottom: 8px;">
                             Payout Value <span style="color: #d32f2f;">*</span>
                         </label>
-                        <input type="number" name="payout_value" 
+                        <input type="number" name="payout_value" id="offer_payout_value"
                                value="<?= htmlspecialchars($editOffer['payout_value'] ?? $_POST['payout_value'] ?? '0.00') ?>" 
                                step="any" 
                                min="0" 
                                required
                                placeholder="25.00"
                                style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px;">
-                        <div style="font-size: 12px; color: #666; margin-top: 4px;">Commission amount in USD</div>
+                        <div style="font-size: 12px; color: #666; margin-top: 4px;">Amount in the payout currency below</div>
                         <?php if (isset($errors['payout_value'])): ?>
                             <div style="color: #d32f2f; font-size: 14px; margin-top: 4px;"><?= htmlspecialchars($errors['payout_value']) ?></div>
+                        <?php endif; ?>
+                    </div>
+
+                    <div>
+                        <label style="display: block; font-weight: 600; margin-bottom: 8px;">
+                            Payout Currency
+                        </label>
+                        <select name="payout_currency" id="offer_payout_currency"
+                                style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px;">
+                            <?php foreach ($payoutCurrencyOptions as $code): ?>
+                                <option value="<?= htmlspecialchars($code) ?>" <?= $selectedPayoutCurrency === $code ? 'selected' : '' ?>>
+                                    <?= htmlspecialchars($code) ?>
+                                </option>
+                            <?php endforeach; ?>
+                            <?php if (!in_array($selectedPayoutCurrency, $payoutCurrencyOptions, true)): ?>
+                                <option value="<?= htmlspecialchars($selectedPayoutCurrency) ?>" selected>
+                                    <?= htmlspecialchars($selectedPayoutCurrency) ?>
+                                </option>
+                            <?php endif; ?>
+                        </select>
+                        <?php if (isset($errors['payout_currency'])): ?>
+                            <div style="color: #d32f2f; font-size: 14px; margin-top: 4px;"><?= htmlspecialchars($errors['payout_currency']) ?></div>
                         <?php endif; ?>
                     </div>
 
@@ -776,6 +832,109 @@ $db->close();
                         <div style="font-size: 12px; color: #666; margin-top: 4px;">The affiliate network providing this offer. Its Default Offer URL Suffix auto-fills above when picked.</div>
                     </div>
                 </div>
+
+                <div id="offer_fx_rate_wrap" style="display: none; margin: 0 0 24px; padding: 14px 16px; background: #f7fafc; border: 1px solid #e2e8f0; border-radius: 6px;">
+                    <label style="display: block; font-weight: 600; margin-bottom: 8px;">
+                        USD rate <span style="color: #d32f2f;">*</span>
+                        <span style="font-weight: 400; color: #666;">(how many USD = 1 unit of payout currency)</span>
+                    </label>
+                    <input type="hidden" name="fx_rate_manual" id="offer_fx_rate_manual" value="<?= (int) $selectedFxManual ?>">
+                    <div style="display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap;">
+                        <div style="min-width: 180px;">
+                            <input type="number" name="fx_rate_to_usd" id="offer_fx_rate_to_usd"
+                                   value="<?= htmlspecialchars((string) $selectedFxRate) ?>"
+                                   step="any" min="0"
+                                   placeholder="1.08"
+                                   style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px;">
+                        </div>
+                        <button type="button" id="offer_fx_fetch_btn"
+                                style="padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; cursor: pointer; font-weight: 600;">
+                            Fetch current rate
+                        </button>
+                        <div id="offer_fx_usd_preview" style="font-size: 13px; color: #334155;"></div>
+                    </div>
+                    <div id="offer_fx_fetch_status" style="font-size: 12px; color: #475569; margin-top: 6px;"></div>
+                    <div style="font-size: 12px; color: #666; margin-top: 6px;">
+                        Fetch pulls a public reference rate (no install identity sent). You can still type a manual override —
+                        manual rates are not overwritten by the daily FX cron. Rates are booked onto each conversion at postback time; changing a rate does not rewrite past conversions.
+                    </div>
+                    <?php if (isset($errors['fx_rate_to_usd'])): ?>
+                        <div style="color: #d32f2f; font-size: 14px; margin-top: 4px;"><?= htmlspecialchars($errors['fx_rate_to_usd']) ?></div>
+                    <?php endif; ?>
+                </div>
+                <script>
+                (function () {
+                    var cur = document.getElementById('offer_payout_currency');
+                    var wrap = document.getElementById('offer_fx_rate_wrap');
+                    var rate = document.getElementById('offer_fx_rate_to_usd');
+                    var manual = document.getElementById('offer_fx_rate_manual');
+                    var val = document.getElementById('offer_payout_value');
+                    var preview = document.getElementById('offer_fx_usd_preview');
+                    var fetchBtn = document.getElementById('offer_fx_fetch_btn');
+                    var statusEl = document.getElementById('offer_fx_fetch_status');
+                    var csrf = <?= json_encode($offersCsrf, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+                    var apiUrl = <?= json_encode($fxApiUrl, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+
+                    function syncFx() {
+                        if (!cur || !wrap) return;
+                        var isUsd = (cur.value || 'USD').toUpperCase() === 'USD';
+                        wrap.style.display = isUsd ? 'none' : 'block';
+                        if (rate) rate.required = !isUsd;
+                        if (!preview) return;
+                        if (isUsd) { preview.textContent = ''; return; }
+                        var amt = parseFloat(val && val.value ? val.value : '0') || 0;
+                        var r = parseFloat(rate && rate.value ? rate.value : '0') || 0;
+                        if (amt > 0 && r > 0) {
+                            preview.textContent = '≈ ' + (amt * r).toFixed(2) + ' USD in stats';
+                        } else {
+                            preview.textContent = '';
+                        }
+                    }
+                    if (cur) cur.addEventListener('change', syncFx);
+                    if (rate) {
+                        rate.addEventListener('input', function () {
+                            if (manual) manual.value = '1';
+                            syncFx();
+                        });
+                    }
+                    if (val) val.addEventListener('input', syncFx);
+                    if (fetchBtn) {
+                        fetchBtn.addEventListener('click', function () {
+                            if (!cur || (cur.value || 'USD').toUpperCase() === 'USD') return;
+                            fetchBtn.disabled = true;
+                            if (statusEl) statusEl.textContent = 'Fetching…';
+                            var body = new FormData();
+                            body.append('action', 'fetch_one');
+                            body.append('currency', cur.value);
+                            body.append('app_csrf', csrf);
+                            fetch(apiUrl, {
+                                method: 'POST',
+                                body: body,
+                                credentials: 'same-origin',
+                                headers: { 'X-CSRF-TOKEN': csrf }
+                            }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+                              .then(function (res) {
+                                  if (!res.j || !res.j.ok) {
+                                      throw new Error((res.j && res.j.error) || 'Fetch failed');
+                                  }
+                                  if (rate) rate.value = String(res.j.rate_to_usd);
+                                  if (manual) manual.value = '0';
+                                  if (statusEl) {
+                                      statusEl.textContent = 'Updated from reference rate'
+                                          + (res.j.date ? (' (' + res.j.date + ')') : '')
+                                          + '. Save the offer to keep it.';
+                                  }
+                                  syncFx();
+                              })
+                              .catch(function (err) {
+                                  if (statusEl) statusEl.textContent = err.message || 'Could not fetch rate';
+                              })
+                              .finally(function () { fetchBtn.disabled = false; });
+                        });
+                    }
+                    syncFx();
+                })();
+                </script>
 
                 <!-- Offer Scheduling -->
                 <div style="margin-bottom: 24px; background: linear-gradient(135deg, #fff3e0 0%, #ffe0b2 100%); border: 2px solid #ff9800; border-radius: 8px; padding: 36px;">
@@ -1051,6 +1210,9 @@ $db->close();
                 if (!netSelect || !suffixInput) return;
                 const opt = netSelect.options[netSelect.selectedIndex];
                 suffixInput.value = (opt && opt.dataset && opt.dataset.urlSuffix) ? opt.dataset.urlSuffix : '';
+                if (window.KumaTokenField) {
+                    window.KumaTokenField.notify(suffixInput);
+                }
             }
             
             function toggleScheduleFields(show) {
@@ -1101,6 +1263,9 @@ $db->close();
                 textarea.focus();
                 const newCursorPos = cursorPos + token.length;
                 textarea.setSelectionRange(newCursorPos, newCursorPos);
+                if (window.KumaTokenField) {
+                    window.KumaTokenField.notify(textarea);
+                }
             }
             
             function updateTrafficSourceTokenLabels() {
@@ -1158,6 +1323,9 @@ $db->close();
                 } else {
                     genericTokensContainer.style.display = 'flex';
                 }
+                if (window.KumaTokenField) {
+                    window.KumaTokenField.refreshAll();
+                }
             }
             
             function createTokenButton(tokenKey, displayText, tooltipText, typeOrColor) {
@@ -1177,6 +1345,11 @@ $db->close();
                 return button;
             }
             </script>
+            <?php
+            $tokenHighlightJs = __DIR__ . '/../public/assets/js/token-field-highlight.js';
+            $tokenHighlightVer = file_exists($tokenHighlightJs) ? (string) filemtime($tokenHighlightJs) : '1';
+            ?>
+            <script src="<?= ASSETS_BASE_URL ?>/assets/js/token-field-highlight.js?v=<?= htmlspecialchars($tokenHighlightVer) ?>"></script>
         </div>
     </div>
 

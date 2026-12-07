@@ -1,6 +1,45 @@
-# Simple Kuma Tracker — Unreleased
+# Simple Kuma Tracker Version 1.1.5.45
 
-> Catalog-only hold: **TikTok Cost 1.2.0** / **Ringba 1.2.0** remain unpublished on `kumatrk/honeycomb-addons` until explicitly resumed. Live catalog still shows older Ringba (e.g. 1.1.1) where present.
+## Changes in 1.1.5.45
+
+### Offer payout currency + FX
+- Offers can set a **payout currency** (EUR, GBP, etc.) with a live **USD preview** for stats
+- Fetch a public reference rate (Frankfurter; no install identity sent) or lock a **manual** rate
+- Rate is booked onto each conversion at postback time; changing a rate does not rewrite past conversions
+- Migrations **115** (`payout_currency` / `fx_rate_to_usd` / `revenue_usd`) and **116** (`currency_fx_rates` + `fx_rate_manual`)
+- Optional cron: `scripts/update-fx-rates.php` (example line in Settings)
+
+### Click Lookup: Final destination
+- New **Final destination** card shows offer, landing, redirect rule, safe URL, or record-only exit
+- Newer clicks store `extra_json.exit` at write time; older clicks are inferred with a clear note
+
+### Token UX
+- **Used-token chips** on Offer URL, offer/network suffix, and Custom Postback URL — known tokens vs typos
+- New built-in **`{lp_id}`** token (landing page id) for offer URLs and suffixes
+
+### Redirect rules: AND conditions
+- One rule can require **multiple conditions** (e.g. country + has fbclid)
+- Origin + Edge parity (`execute_on` / `execute_on_list`)
+
+### Edge Worker fixes (Sync campaigns + Deploy Worker after Update Now)
+- No duplicate `click_id=` when the offer already uses `clickid={click_id}` (EvaDav-style)
+- **Offer URL Suffix** and network default suffix now apply on Edge the same as origin
+
+### Stats + bot signals
+- Breakdown **CSV export** much faster on large Date + Zone ranges (one-shot aggregation)
+- Chrome Client Hints / Sec-Fetch fingerprint on origin traffic (known vs suspected); Edge ingest skips safely when headers are unavailable
+- proxy-ranges cloud list fallbacks (AWS / GCP / Azure) when primary URLs fail — catalog bump still separate
+
+### Kuma MCP
+- Streamable HTTP **`/api/mcp`** with curated tools (catalog, campaigns, stats, clicks, conversions, set status)
+- Same Bearer API keys and permissions; no delete-campaign tool
+- Apache / nginx examples updated; Settings documents the endpoint
+
+### Upgrade notes
+- Run **Settings → Updates → Update database** (or Update Now) so migrations **115** and **116** apply
+- Edge users: **Sync** then **Deploy** the Worker for suffix + click-id fixes
+- Config / `.env` / storage preserved. Does not change historical KPI meaning for existing USD offers
+- Catalog hold unchanged: TikTok Cost 1.2.0 / Ringba 1.2.0 not published to Honeycomb catalog in this ship
 
 ---
 

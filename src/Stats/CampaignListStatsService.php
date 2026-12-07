@@ -400,7 +400,7 @@ final class CampaignListStatsService
             SELECT
                 cl.campaign_id,
                 COUNT(*) AS conversions,
-                COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
             FROM {$clicksTable} cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.ts >= ? AND cl.ts <= ?
@@ -461,5 +461,10 @@ final class CampaignListStatsService
         }
 
         return TimezoneSummaryBlend::mergeCampaignMetrics(...$maps);
+    }
+
+    private function conversionAmountSql(string $alias = 'cv'): string
+    {
+        return \SimpleKuma\Tracking\ConversionRevenue::amountSql($this->db, $alias);
     }
 }

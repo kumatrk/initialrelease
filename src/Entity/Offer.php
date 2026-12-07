@@ -148,6 +148,7 @@ class Offer
         $stmt->close();
         if ($newId > 0) {
             $this->saveTags($newId, $data);
+            $this->persistPayoutCurrency($newId, $data);
         }
         return $newId;
     }
@@ -233,9 +234,89 @@ class Offer
         $stmt->close();
         if ($ok) {
             $this->saveTags($id, $data);
+            $this->persistPayoutCurrency($id, $data);
             EdgeCampaignSync::hookOfferChanged($this->db, $id);
         }
         return $ok;
+    }
+
+    /**
+     * Additive payout currency + manual FX rate (migration 115). No-op if columns missing.
+     */
+    private function persistPayoutCurrency(int $id, array $data): void
+    {
+        if (!\SimpleKuma\Database\SchemaProbe::columnExists($this->db, 'offers', 'payout_currency')) {
+            return;
+        }
+        $currency = \SimpleKuma\Tracking\ConversionRevenue::normalizeCurrency(
+            isset($data['payout_currency']) ? (string) $data['payout_currency'] : null
+        ) ?? 'USD';
+        $rate = null;
+        $manual = !empty($data['fx_rate_manual']) ? 1 : 0;
+        if (!\SimpleKuma\Tracking\ConversionRevenue::isUsd($currency)) {
+            if (isset($data['fx_rate_to_usd']) && $data['fx_rate_to_usd'] !== '' && $data['fx_rate_to_usd'] !== null) {
+                $rate = (float) $data['fx_rate_to_usd'];
+                if ($rate <= 0) {
+                    $rate = null;
+                }
+            }
+        } else {
+            $currency = 'USD';
+            $rate = null;
+            $manual = 0;
+        }
+
+        $hasRateCol = \SimpleKuma\Database\SchemaProbe::columnExists($this->db, 'offers', 'fx_rate_to_usd');
+        $hasManualCol = \SimpleKuma\Database\SchemaProbe::columnExists($this->db, 'offers', 'fx_rate_manual');
+
+        if ($hasRateCol && $hasManualCol && $rate === null) {
+            $stmt = $this->db->prepare('UPDATE offers SET payout_currency = ?, fx_rate_to_usd = NULL, fx_rate_manual = ? WHERE id = ?');
+            if (!$stmt) {
+                return;
+            }
+            $stmt->bind_param('sii', $currency, $manual, $id);
+            $stmt->execute();
+            $stmt->close();
+            return;
+        }
+        if ($hasRateCol && $hasManualCol) {
+            $stmt = $this->db->prepare('UPDATE offers SET payout_currency = ?, fx_rate_to_usd = ?, fx_rate_manual = ? WHERE id = ?');
+            if (!$stmt) {
+                return;
+            }
+            $stmt->bind_param('sdii', $currency, $rate, $manual, $id);
+            $stmt->execute();
+            $stmt->close();
+            return;
+        }
+        if ($hasRateCol && $rate === null) {
+            $stmt = $this->db->prepare('UPDATE offers SET payout_currency = ?, fx_rate_to_usd = NULL WHERE id = ?');
+            if (!$stmt) {
+                return;
+            }
+            $stmt->bind_param('si', $currency, $id);
+            $stmt->execute();
+            $stmt->close();
+            return;
+        }
+        if ($hasRateCol) {
+            $stmt = $this->db->prepare('UPDATE offers SET payout_currency = ?, fx_rate_to_usd = ? WHERE id = ?');
+            if (!$stmt) {
+                return;
+            }
+            $stmt->bind_param('sdi', $currency, $rate, $id);
+            $stmt->execute();
+            $stmt->close();
+            return;
+        }
+
+        $stmt = $this->db->prepare('UPDATE offers SET payout_currency = ? WHERE id = ?');
+        if (!$stmt) {
+            return;
+        }
+        $stmt->bind_param('si', $currency, $id);
+        $stmt->execute();
+        $stmt->close();
     }
 
     private function offersTableHasTags(): bool
@@ -326,6 +407,19 @@ class Offer
 
         if (!isset($data['payout_value']) || $data['payout_value'] < 0) {
             $errors['payout_value'] = 'Payout value must be 0 or greater';
+        }
+
+        $payoutCurrency = \SimpleKuma\Tracking\ConversionRevenue::normalizeCurrency(
+            isset($data['payout_currency']) ? (string) $data['payout_currency'] : null
+        );
+        if (isset($data['payout_currency']) && trim((string) $data['payout_currency']) !== '' && $payoutCurrency === null) {
+            $errors['payout_currency'] = 'Payout currency must be a 3-letter code (e.g. USD, EUR)';
+        }
+        if ($payoutCurrency !== null && !\SimpleKuma\Tracking\ConversionRevenue::isUsd($payoutCurrency)) {
+            $rateRaw = $data['fx_rate_to_usd'] ?? null;
+            if ($rateRaw === null || $rateRaw === '' || (float) $rateRaw <= 0) {
+                $errors['fx_rate_to_usd'] = 'Enter a USD rate for this currency (e.g. 1.08 means 1 EUR = 1.08 USD)';
+            }
         }
 
         if (!empty($data['url_suffix']) && strlen((string)$data['url_suffix']) > 2048) {

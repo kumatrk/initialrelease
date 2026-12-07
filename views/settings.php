@@ -4011,6 +4011,7 @@ $settingsTabs = array_values(array_filter(
                             <textarea name="custom_postback_url" 
                                       id="custom_postback_url_textarea"
                                       rows="3"
+                                      data-token-highlight="postback"
                                       placeholder="https://example.com/postback?click_id={click_id}&campaign={campaign_id}&value={value}"
                                       required
                                       style="width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px; font-family: monospace; font-size: 13px;"><?= htmlspecialchars($editingCustomPostback['postback_url'] ?? '') ?></textarea>
@@ -4343,6 +4344,9 @@ $settingsTabs = array_values(array_filter(
                         textarea.focus();
                         const newCursorPos = cursorPos + token.length;
                         textarea.setSelectionRange(newCursorPos, newCursorPos);
+                        if (window.KumaTokenField) {
+                            window.KumaTokenField.notify(textarea);
+                        }
                     }
                     
                     function updateCustomTokenLabels() {
@@ -4446,6 +4450,9 @@ $settingsTabs = array_values(array_filter(
                             if (genericTsButtons) genericTsButtons.style.display = 'flex';
                             resetToGenericTokens();
                         }
+                        if (window.KumaTokenField) {
+                            window.KumaTokenField.refreshAll();
+                        }
                     }
                     
                     function createTokenButton(tokenKey, displayText, tooltipText, typeOrColor) {
@@ -4497,6 +4504,11 @@ $settingsTabs = array_values(array_filter(
                         }
                     }
                     </script>
+                    <?php
+                    $tokenHighlightJs = __DIR__ . '/../public/assets/js/token-field-highlight.js';
+                    $tokenHighlightVer = file_exists($tokenHighlightJs) ? (string) filemtime($tokenHighlightJs) : '1';
+                    ?>
+                    <script src="<?= ASSETS_BASE_URL ?>/assets/js/token-field-highlight.js?v=<?= htmlspecialchars($tokenHighlightVer) ?>"></script>
                 </div>
             <?php else: ?>
                 <!-- Custom Postbacks List -->
@@ -5406,7 +5418,9 @@ $settingsTabs = array_values(array_filter(
                     <div style="margin-bottom: 32px;">
                         <h3 style="margin: 0 0 16px 0; color: var(--accent); font-size: 18px; border-bottom: 2px solid #e0e0e0; padding-bottom: 8px;">Bot Detection</h3>
                         <p style="font-size: 13px; color: #666; margin: 0 0 16px 0;">
-                            Detects known crawlers and bots on click write (Matomo DeviceDetector + Crawler-Detect).
+                            Detects known crawlers and bots on click write (Matomo DeviceDetector + Crawler-Detect),
+                            plus a cheap Chrome header check on origin traffic (Client Hints / Sec-Fetch mismatch → known bot;
+                            HTTP/1.1 or very old Chrome → suspected only). Edge ingest skips that fingerprint.
                             Known bots are stored but excluded from reports via the existing stats flag — redirects and dashboards stay fast.
                         </p>
                         <div style="margin-bottom: 16px;">
@@ -5525,6 +5539,17 @@ $settingsTabs = array_values(array_filter(
                                 Opt-ins (<code>optin</code>, <code>lead</code>, …) never count here — they stay on the Opt-ins KPI.
                                 Changing this affects new postbacks immediately; rebuild daily summaries (cron / <code>update-daily-summaries.php</code>) to reclassify historical KPI totals.
                             </div>
+                        </div>
+
+                        <div style="margin-bottom: 24px; padding: 14px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;">
+                            <div style="font-weight: 600; margin-bottom: 6px;">Payout currency FX rates (optional cron)</div>
+                            <div style="font-size: 13px; color: #475569; line-height: 1.45; margin-bottom: 8px;">
+                                Offers can fetch a public reference USD rate (Frankfurter / ECB). The outbound request sends only currency codes — no install URL or product name — so it does not fingerprint your Kuma.
+                                Manual rates on an offer are never overwritten. Offer form has a <strong>Fetch current rate</strong> button; this cron refreshes the shared cache daily and syncs non-manual offers.
+                            </div>
+                            <code style="display: block; background: #fff; border: 1px solid #e2e8f0; padding: 8px 10px; border-radius: 4px; font-size: 12px; overflow-x: auto;">
+                                20 6 * * * /usr/bin/php <?= htmlspecialchars(ROOT_PATH) ?>/scripts/update-fx-rates.php >> <?= htmlspecialchars(ROOT_PATH) ?>/storage/logs/update-fx-rates.log 2>&amp;1
+                            </code>
                         </div>
 
                         <div style="margin-bottom: 24px;">

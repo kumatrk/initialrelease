@@ -37,6 +37,10 @@ server {
         rewrite ^/api/v1(?:/(.*))?$ /api/v1/index.php?$query_string last;
     }
 
+    location ^~ /api/mcp {
+        rewrite ^/api/mcp/?$ /api/mcp.php?$query_string last;
+    }
+
     # Google Ads Data Manager (.csv path required)
     location = /api/google-conversions.csv {
         rewrite ^ /api/google-conversions.php last;

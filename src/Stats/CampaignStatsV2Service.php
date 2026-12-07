@@ -28,6 +28,9 @@ class CampaignStatsV2Service
     /** Max calendar days for raw-click breakdown queries. */
     public const MAX_BREAKDOWN_DAYS = 90;
 
+    /** Cap for one-shot Export CSV / export=1 breakdown responses. */
+    public const MAX_BREAKDOWN_EXPORT_ROWS = 50000;
+
     public function __construct(mysqli $db)
     {
         $this->db = $db;
@@ -1230,7 +1233,8 @@ class CampaignStatsV2Service
         string $order = 'desc',
         ?CampaignStatsQueryFilters $filters = null,
         bool $metaDelivery = false,
-        string $layout = 'nested'
+        string $layout = 'nested',
+        bool $exportAll = false
     ): array {
         ReportingQueryCancel::throwIfAborted();
         $filters ??= new CampaignStatsQueryFilters();
@@ -1252,7 +1256,8 @@ class CampaignStatsV2Service
                 $sort,
                 $order,
                 $filters,
-                $metaDelivery
+                $metaDelivery,
+                $exportAll
             );
         }
 
@@ -1286,11 +1291,16 @@ class CampaignStatsV2Service
             ];
         }
 
-        $this->breakdownService->assertValidGroupBy($dimension, $campaign, $dateFrom, $dateTo, $timezone);
+        // Validate every selected level up front so expand arrows are not shown
+        // for tokens that belong to a different traffic source.
+        foreach ($dimensions as $dimKey) {
+            $this->breakdownService->assertValidGroupBy($dimKey, $campaign, $dateFrom, $dateTo, $timezone);
+        }
         $this->assertValidParentPath($parentPath, $campaign, $dateFrom, $dateTo, $timezone);
 
         $utcRange = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $timezone);
-        $perPage = max(1, min(1000, $perPage));
+        $perPageCap = $exportAll ? self::MAX_BREAKDOWN_EXPORT_ROWS : 1000;
+        $perPage = max(1, min($perPageCap, $perPage));
         $page = max(1, $page);
 
         $filterKeys = $this->filterableKeys($campaignId, $dateFrom, $dateTo, $timezone);
@@ -1385,7 +1395,8 @@ class CampaignStatsV2Service
         string $sort,
         string $order,
         CampaignStatsQueryFilters $filters,
-        bool $metaDelivery
+        bool $metaDelivery,
+        bool $exportAll = false
     ): array {
         // Single dim flat ≡ nested L0 (same query path).
         if (count($dimensions) === 1) {
@@ -1402,7 +1413,8 @@ class CampaignStatsV2Service
                 $order,
                 $filters,
                 $metaDelivery,
-                'nested'
+                'nested',
+                $exportAll
             );
             $dim = $dimensions[0];
             foreach ($nested['rows'] as &$row) {
@@ -1449,23 +1461,62 @@ class CampaignStatsV2Service
         }
 
         $utcRange = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $timezone);
-        $perPage = max(1, min(1000, $perPage));
+        $perPageCap = $exportAll ? self::MAX_BREAKDOWN_EXPORT_ROWS : 1000;
+        $perPage = max(1, min($perPageCap, $perPage));
         $page = max(1, $page);
         $filterKeys = $this->filterableKeys($campaignId, $dateFrom, $dateTo, $timezone);
 
         ReportingQueryCancel::throwIfAborted();
-        $allRows = $this->queryFlatMultiDimensionRows(
-            $campaignId,
-            $dimensions,
-            $dateFrom,
-            $dateTo,
-            $timezone,
-            $utcRange['from'],
-            $utcRange['to'],
-            $filters,
-            $filterKeys,
-            $campaign
+        // Cache the full flat aggregation without page/per_page so Export CSV and
+        // page 2+ do not re-scan clicks / rebuild the same Date×Zone matrix.
+        $flatCacheKey = StatsResponseCache::makeKey($campaignId, 'flat_multi_all', [
+            'dimensions' => $dimensions,
+            'date_from' => $dateFrom,
+            'date_to' => $dateTo,
+            'timezone' => $timezone,
+            'utc_from' => $utcRange['from'],
+            'utc_to' => $utcRange['to'],
+            'filters' => [
+                'traffic_source_id' => $filters->trafficSourceId,
+                'offer_id' => $filters->offerId,
+                'landing_page_id' => $filters->landingPageId,
+                'token_param' => $filters->tokenParam,
+                'token_value' => $filters->tokenValue,
+            ],
+        ]);
+        $allRows = StatsResponseCache::remember(
+            $flatCacheKey,
+            function () use (
+                $campaignId,
+                $dimensions,
+                $dateFrom,
+                $dateTo,
+                $timezone,
+                $utcRange,
+                $filters,
+                $filterKeys,
+                $campaign
+            ) {
+                return $this->queryFlatMultiDimensionRows(
+                    $campaignId,
+                    $dimensions,
+                    $dateFrom,
+                    $dateTo,
+                    $timezone,
+                    $utcRange['from'],
+                    $utcRange['to'],
+                    $filters,
+                    $filterKeys,
+                    $campaign
+                );
+            },
+            StatsResponseCache::TTL_BREAKDOWN
         );
+
+        if ($exportAll) {
+            $page = 1;
+            $perPage = max(count($allRows), 1);
+        }
 
         $result = $this->paginateBreakdownRows(
             $allRows,
@@ -1541,30 +1592,57 @@ class CampaignStatsV2Service
         }
 
         $utcAligned = Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcFrom, $utcTo);
-        if ($utcAligned && $this->preAggregateReader->canUseFlatSummaryBreakdown($dimensions, $filters)) {
+        if ($utcAligned) {
             $summaryDateFrom = substr($utcFrom, 0, 10);
             $summaryDateTo = substr($utcTo, 0, 10);
             if (TimezoneSummaryBlend::isSummaryReliable($this->db, [$campaignId], $summaryDateFrom, $summaryDateTo)) {
-                $pre = $this->preAggregateReader->queryFlatDailySummaryBreakdown(
-                    $campaignId,
-                    $dimensions,
-                    $summaryDateFrom,
-                    $summaryDateTo,
-                    $filters
-                );
-                if ($pre !== null) {
-                    if ($apiCost) {
-                        $pre = $this->overlayMappedMetaCostsOnFlatRows(
-                            $campaignId,
-                            $dimensions,
-                            $pre,
-                            $utcFrom,
-                            $utcTo,
-                            $campaign
-                        );
-                    }
+                if ($this->preAggregateReader->canUseFlatSummaryBreakdown($dimensions, $filters)) {
+                    $pre = $this->preAggregateReader->queryFlatDailySummaryBreakdown(
+                        $campaignId,
+                        $dimensions,
+                        $summaryDateFrom,
+                        $summaryDateTo,
+                        $filters
+                    );
+                    if ($pre !== null) {
+                        if ($apiCost) {
+                            $pre = $this->overlayMappedMetaCostsOnFlatRows(
+                                $campaignId,
+                                $dimensions,
+                                $pre,
+                                $utcFrom,
+                                $utcTo,
+                                $campaign
+                            );
+                        }
 
-                    return $pre;
+                        return $pre;
+                    }
+                }
+
+                // Date|Week|DoW × Zone ID (and other TS tokens) — token daily, not raw JSON scan.
+                if ($this->preAggregateReader->canUseFlatTokenDailyBreakdown($dimensions, $filters)) {
+                    $pre = $this->preAggregateReader->queryFlatTokenDailyBreakdown(
+                        $campaignId,
+                        $dimensions,
+                        $summaryDateFrom,
+                        $summaryDateTo,
+                        $filters
+                    );
+                    if ($pre !== null) {
+                        if ($apiCost) {
+                            $pre = $this->overlayMappedMetaCostsOnFlatRows(
+                                $campaignId,
+                                $dimensions,
+                                $pre,
+                                $utcFrom,
+                                $utcTo,
+                                $campaign
+                            );
+                        }
+
+                        return $pre;
+                    }
                 }
             }
         }
@@ -1991,22 +2069,30 @@ class CampaignStatsV2Service
                     $sort = 'group';
                     $order = 'asc';
                 }
+            } elseif ($groupBy === 'week' && ($sort === 'clicks' || $sort === 'visitors')) {
+                // Sparse weeks still order chronologically by Monday Y-m-d group key.
+                $sort = 'group';
+                $order = 'asc';
             }
         }
 
         $sortCol = CampaignStatsExpressions::sortColumn($sort);
         $orderDir = strtolower($order) === 'asc' ? 1 : -1;
         usort($allRows, static function (array $a, array $b) use ($sortCol, $orderDir): int {
+            if ($sortCol === 'group') {
+                return CampaignStatsExpressions::compareBreakdownRowsByGroup($a, $b) * $orderDir;
+            }
             $av = $a[$sortCol] ?? 0;
             $bv = $b[$sortCol] ?? 0;
             if ($av === $bv) {
-                return strcmp((string)($a['group'] ?? ''), (string)($b['group'] ?? '')) * $orderDir;
+                // Tie-break chronologically (critical for flat Offer›Hour composites).
+                return CampaignStatsExpressions::compareBreakdownRowsByGroup($a, $b) * $orderDir;
             }
             if (is_numeric($av) && is_numeric($bv)) {
                 return ($av <=> $bv) * $orderDir;
             }
 
-            return strcmp((string)$av, (string)$bv) * $orderDir;
+            return strcmp((string) $av, (string) $bv) * $orderDir;
         });
 
         $total = count($allRows);
@@ -2232,7 +2318,7 @@ class CampaignStatsV2Service
         // Clicks-first: never drive from conversions (account-wide scan on large installs).
         $convSql = "
             SELECT COUNT(*) AS conversions,
-                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}{$parentSql}
@@ -2406,7 +2492,7 @@ class CampaignStatsV2Service
             $convSql = "
                 SELECT {$groupExpr} AS group_key,
                        COUNT(*) AS conversions,
-                       COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                       COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
                 FROM clicks cl{$force}
                 INNER JOIN conversions cv ON cv.click_id = cl.click_id
                 {$joinOffer}
@@ -2538,9 +2624,11 @@ class CampaignStatsV2Service
                 $key = (string)($row["dim{$i}_key"] ?? 'N/A');
                 $label = $row["dim{$i}_label"] ?? null;
                 if ($dim === 'day_of_week' && ctype_digit($key)) {
-                    $label = CampaignStatsExpressions::formatDayOfWeekLabel((int)$key);
+                    $label = CampaignStatsExpressions::formatDayOfWeekLabel((int) $key);
+                } elseif ($dim === 'hour' && ctype_digit($key)) {
+                    $label = CampaignStatsExpressions::formatHourLabel((int) $key);
                 }
-                $display = ($label !== null && (string)$label !== '') ? (string)$label : $key;
+                $display = ($label !== null && (string) $label !== '') ? (string) $label : $key;
                 $dimValues[] = [
                     'dimension' => $dim,
                     'key' => $key,
@@ -2576,7 +2664,7 @@ class CampaignStatsV2Service
         $convSql = '
             SELECT ' . implode(",\n                       ", $convSelect) . ',
                    COUNT(*) AS conversions,
-                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                   COALESCE(SUM(' . $this->conversionAmountSql('cv') . '), 0) AS revenue
             FROM clicks cl' . $force . '
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             ' . $joinSql . '
@@ -2597,9 +2685,15 @@ class CampaignStatsV2Service
                     $dimValues = [];
                     $nameParts = [];
                     foreach ($dimensions as $i => $dim) {
-                        $key = (string)($row["dim{$i}_key"] ?? 'N/A');
-                        $dimValues[] = ['dimension' => $dim, 'key' => $key, 'name' => $key];
-                        $nameParts[] = $key;
+                        $key = (string) ($row["dim{$i}_key"] ?? 'N/A');
+                        $display = $key;
+                        if ($dim === 'hour' && ctype_digit($key)) {
+                            $display = CampaignStatsExpressions::formatHourLabel((int) $key);
+                        } elseif ($dim === 'day_of_week' && ctype_digit($key)) {
+                            $display = CampaignStatsExpressions::formatDayOfWeekLabel((int) $key);
+                        }
+                        $dimValues[] = ['dimension' => $dim, 'key' => $key, 'name' => $display];
+                        $nameParts[] = $display;
                     }
                     $byKey[$composite] = [
                         'group_key' => $composite,
@@ -3113,7 +3207,7 @@ class CampaignStatsV2Service
         $convSql = "
             SELECT {$convHourExpr} AS hour,
                    COUNT(*) AS conversions,
-                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?
@@ -3457,7 +3551,7 @@ class CampaignStatsV2Service
         $convSql = "
             SELECT {$dayExpr} AS day,
                    COUNT(*) AS conversions,
-                   COALESCE(SUM(COALESCE(cv.payout, cv.value)), 0) AS revenue
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?
@@ -3991,5 +4085,10 @@ class CampaignStatsV2Service
             $dateTo,
             $timezone
         );
+    }
+
+    private function conversionAmountSql(string $alias = 'cv'): string
+    {
+        return \SimpleKuma\Tracking\ConversionRevenue::amountSql($this->db, $alias);
     }
 }

@@ -1015,15 +1015,23 @@ class DailySummaryUpdater
      * After a conversion insert: load click by click_id, then UPSERT clicks_daily_summary.
      * Opt-in event keys increment optins (not conversions/revenue).
      */
-    public function upsertConversion(string $clickId, ?float $payout, ?float $value, ?string $eventKey = null): void
-    {
+    public function upsertConversion(
+        string $clickId,
+        ?float $payout,
+        ?float $value,
+        ?string $eventKey = null,
+        ?float $revenueUsd = null
+    ): void {
         if (!$this->tableExists()) {
             return;
         }
         $isOptIn = ConversionOptInClassifier::isOptIn($eventKey);
         $countsAsConversion = ConversionStatsClassifier::countsAsConversion($eventKey, $this->db);
+        // Prefer book-time USD when present so daily summary stays currency-normalized.
         $revenue = $countsAsConversion
-            ? ($payout !== null ? (float) $payout : ($value !== null ? (float) $value : 0.0))
+            ? ($revenueUsd !== null
+                ? (float) $revenueUsd
+                : ($payout !== null ? (float) $payout : ($value !== null ? (float) $value : 0.0)))
             : 0.0;
         $conversionsDelta = $countsAsConversion ? 1 : 0;
         $optinsDelta = $isOptIn ? 1 : 0;

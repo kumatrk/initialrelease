@@ -17,6 +17,7 @@ class TokenReplacer
      * - {click_id} - The click ID
      * - {campaign_id} - Campaign ID
      * - {campaign_key} - Campaign key (friendly identifier)
+     * - {lp_id} - Landing page database ID (empty when click had no LP)
      * - {location} - Country code
      * - {state} - State/region
      * - {city} - City name
@@ -107,6 +108,11 @@ class TokenReplacer
         $conversionValue = self::resolveAmount($conversion['value'] ?? null, $conversion['payout'] ?? null);
         $conversionPayout = self::resolveAmount($conversion['payout'] ?? null, $conversion['value'] ?? null);
 
+        $lpIdRaw = $click['landing_page_id'] ?? null;
+        $lpId = ($lpIdRaw !== null && $lpIdRaw !== '' && (int) $lpIdRaw > 0)
+            ? (string) (int) $lpIdRaw
+            : '';
+
         // Build replacement map
         $replacements = [
             // Click data
@@ -114,6 +120,7 @@ class TokenReplacer
             '{campaign_id}' => (string)($campaign['id'] ?? ''),
             '{campaign_key}' => $campaign['campaign_key'] ?? '',
             '{campaign_name}' => $campaign['name'] ?? '',
+            '{lp_id}' => $lpId,
             
             // Geo data
             '{location}' => $click['country'] ?? '',
@@ -225,6 +232,7 @@ class TokenReplacer
                 '{campaign_id}' => 'Campaign database ID',
                 '{campaign_key}' => 'Campaign friendly key identifier',
                 '{campaign_name}' => 'Campaign name',
+                '{lp_id}' => 'Landing page database ID (empty when click had no LP)',
                 '{location}' => 'Country code',
                 '{state}' => 'State/region name',
                 '{city}' => 'City name',
