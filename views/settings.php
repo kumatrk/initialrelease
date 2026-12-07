@@ -7,6 +7,8 @@ if (file_exists($autoloadPath)) {
 }
 
 require_once __DIR__ . '/../config/config.php';
+$__viewFile = __FILE__;
+require __DIR__ . '/_deny_direct.php';
 
 // Mobile detection function
 function isMobileDevice(): bool {
@@ -662,8 +664,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
     } elseif ($action === 'save_notifications' || $action === 'test_notifications') {
-        if (!$canEditSettings) {
-            $errors['general'] = 'You do not have permission to edit settings.';
+        // Reset-channel routing can take over password resets — require user.manage
+        // (or single-admin), not merely settings.edit (managers).
+        $canManageNotify = SingleAdminMode::isEnabled()
+            || ($permission && $permission->hasPermission(Permission::PERM_USER_MANAGE));
+        if (!$canManageNotify) {
+            $errors['general'] = 'You do not have permission to change notification / password-reset delivery settings.';
         } else {
             try {
                 $notifyError = \SimpleKuma\Notify\NotificationSettings::saveFromPost(new \SimpleKuma\Settings\SettingsManager($db), $_POST);

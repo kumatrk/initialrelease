@@ -6,6 +6,13 @@
  * CLI: php scripts/sync-clicks-unified-view.php
  */
 
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo "Forbidden: this script is CLI-only.\n";
+    exit(1);
+}
+
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../src/Database/ClicksUnifiedViewSync.php';
 

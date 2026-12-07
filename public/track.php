@@ -11,7 +11,10 @@ declare(strict_types=1);
 /**
  * Allow browser XHR from landing pages hosted on a different origin than the tracker
  * (e.g. LP on example.com calling track.php on srv.example.com).
- * Reflects Origin because redirectless.js uses withCredentials=true (wildcard * is invalid then).
+ *
+ * Do NOT send Access-Control-Allow-Credentials. Reflecting any Origin with credentials
+ * would let a malicious site make credentialed calls into the tracker origin.
+ * redirectless.js uses withCredentials=false — tracking does not need cookies.
  */
 function sendRedirectlessCorsHeaders(): void
 {
@@ -26,7 +29,6 @@ function sendRedirectlessCorsHeaders(): void
         && preg_match('#^https?://[^\s/]+$#i', $origin)
     ) {
         header('Access-Control-Allow-Origin: ' . $origin);
-        header('Access-Control-Allow-Credentials: true');
         header('Vary: Origin');
     } else {
         header('Access-Control-Allow-Origin: *');

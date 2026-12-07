@@ -14,6 +14,13 @@
 
 declare(strict_types=1);
 
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo "Forbidden: this script is CLI-only.\n";
+    exit(1);
+}
+
 $options = getopt('', ['output:']);
 $outputDir = isset($options['output']) && is_string($options['output']) && $options['output'] !== ''
     ? $options['output']

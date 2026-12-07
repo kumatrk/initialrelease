@@ -31,9 +31,15 @@ class Csrf
         }
 
         $submitted = $_POST[self::SESSION_KEY] ?? '';
+        if (!is_string($submitted) || $submitted === '') {
+            $header = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? $_SERVER['HTTP_X_APP_CSRF'] ?? '';
+            if (is_string($header) && $header !== '') {
+                $submitted = $header;
+            }
+        }
         $stored = $_SESSION[self::SESSION_KEY] ?? '';
 
-        if (!is_string($submitted) || !is_string($stored) || $stored === '') {
+        if (!is_string($submitted) || !is_string($stored) || $stored === '' || $submitted === '') {
             return false;
         }
 

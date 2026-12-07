@@ -109,7 +109,7 @@ Options -Indexes
 # ErrorDocument 404 /404.html
 
 # Protect sensitive files
-<FilesMatch "^(composer\.(json|lock)|\.env|\.git|config\.php)">
+<FilesMatch "^(composer\.(json|lock)|\.env|config\.php)">
     Order allow,deny
     Deny from all
 </FilesMatch>
@@ -120,20 +120,9 @@ Options -Indexes
     Deny from all
 </FilesMatch>
 
-# Block access to scripts directory
+# Deny sensitive trees for root AND subdirectory installs (e.g. /simplekuma/scripts/).
+# Anchor-only ^/scripts/ misses subdirectory docroots — match the path segment anywhere.
 <IfModule mod_rewrite.c>
-    RewriteCond %{REQUEST_URI} ^/scripts/
-    RewriteRule .* - [F,L]
-</IfModule>
-
-# Block access to storage directory
-<IfModule mod_rewrite.c>
-    RewriteCond %{REQUEST_URI} ^/storage/
-    RewriteRule .* - [F,L]
-</IfModule>
-
-# Prevent access to config directory from web
-<IfModule mod_rewrite.c>
-    RewriteCond %{REQUEST_URI} ^/config/
-    RewriteRule .* - [F,L]
+    RewriteRule (^|/)(\.git|\.cursor|\.taskmaster)(/|$) - [F,L]
+    RewriteRule (^|/)(scripts|storage|config|views|src|database|vendor|demo-build)(/|$) - [F,L]
 </IfModule>

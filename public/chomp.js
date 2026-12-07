@@ -227,72 +227,6 @@
     window.kTrackHop = trackHop;
     window.kTrackLevel = trackLevel;
 
-    /**
-     * Option B / CPV-style CTAs: paste a real /lp/hop.php or /lp/click.php href with
-     * __KUMA_CLICK_ID__ (or legacy YOUR_CLICK_ID). chomp.js fills it once click_id is known.
-     */
-    var CLICK_ID_PLACEHOLDERS = ['__KUMA_CLICK_ID__', 'YOUR_CLICK_ID'];
-
-    function hrefNeedsClickIdFill(href) {
-        if (!href) return false;
-        for (var i = 0; i < CLICK_ID_PLACEHOLDERS.length; i++) {
-            if (href.indexOf(CLICK_ID_PLACEHOLDERS[i]) !== -1) return true;
-        }
-        // Empty click_id= on Kuma hop/click endpoints
-        return /\/lp\/(?:hop|click)\.php\b/i.test(href)
-            && /[?&]click_id=(?:&|#|$)/.test(href);
-    }
-
-    function fillClickIdInHref(href, clickId) {
-        if (!href || !clickId) return href;
-        var out = href;
-        for (var i = 0; i < CLICK_ID_PLACEHOLDERS.length; i++) {
-            out = out.split(CLICK_ID_PLACEHOLDERS[i]).join(encodeURIComponent(clickId));
-        }
-        out = out.replace(/([?&]click_id=)(?:&|#|$)/, function (m, p1) {
-            // Preserve trailing & or # when present
-            if (m.endsWith('&')) return p1 + encodeURIComponent(clickId) + '&';
-            if (m.endsWith('#')) return p1 + encodeURIComponent(clickId) + '#';
-            return p1 + encodeURIComponent(clickId);
-        });
-        return out;
-    }
-
-    function fillTrackerHrefs() {
-        var clickId = getClickId();
-        if (!clickId) return false;
-        var filled = 0;
-        document.querySelectorAll('a[href]').forEach(function (el) {
-            var href = el.getAttribute('href');
-            if (!hrefNeedsClickIdFill(href)) return;
-            var next = fillClickIdInHref(href, clickId);
-            if (next !== href) {
-                el.setAttribute('href', next);
-                filled++;
-            }
-        });
-        if (filled) log('Simple KUMA: filled click_id on', filled, 'CTA href(s)');
-        return filled > 0;
-    }
-
-    function bindPlaceholderHrefSafety() {
-        document.addEventListener('click', function (e) {
-            var el = e.target;
-            while (el && el.tagName !== 'A') {
-                el = el.parentElement;
-            }
-            if (!el || !el.getAttribute) return;
-            var href = el.getAttribute('href');
-            if (!hrefNeedsClickIdFill(href)) return;
-            var clickId = getClickId();
-            if (!clickId) return;
-            var next = fillClickIdInHref(href, clickId);
-            if (next !== href) {
-                el.setAttribute('href', next);
-            }
-        }, true);
-    }
-
     document.addEventListener('DOMContentLoaded', function() {
         document.querySelectorAll('.k-track, [data-k-track]').forEach(function(element) {
             element.addEventListener('click', function(e) {
@@ -333,25 +267,7 @@
                 }
             });
         });
-
-        fillTrackerHrefs();
-        bindPlaceholderHrefSafety();
     });
-
-    ['kuma_click_id_ready', 'kuma:click_id'].forEach(function (evtName) {
-        window.addEventListener(evtName, function () {
-            fillTrackerHrefs();
-        });
-    });
-
-    // Late redirectless / async click_id
-    var fillTries = 0;
-    var fillTimer = setInterval(function () {
-        fillTries++;
-        if (fillTrackerHrefs() || fillTries >= 25) {
-            clearInterval(fillTimer);
-        }
-    }, 200);
 
     log('Simple KUMA LP Tracker loaded. Click ID:', getClickId() || 'Not found');
 })();

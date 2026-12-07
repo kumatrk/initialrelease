@@ -16,6 +16,7 @@ require_once __DIR__ . '/../../config/config.php';
 
 use SimpleKuma\Auth\ApiAuth;
 use SimpleKuma\Auth\Auth;
+use SimpleKuma\Auth\Csrf;
 use SimpleKuma\Auth\Permission;
 use SimpleKuma\Honeycomb\AddonLoader;
 
@@ -47,6 +48,11 @@ if ($slug === '' || preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/', $slug) !== 1) {
 $body = [];
 $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 if ($method === 'POST' || $method === 'PUT' || $method === 'PATCH') {
+    if (!Csrf::validate()) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => Csrf::invalidRequestMessage()]);
+        exit;
+    }
     $raw = file_get_contents('php://input');
     if (is_string($raw) && $raw !== '') {
         $decoded = json_decode($raw, true);

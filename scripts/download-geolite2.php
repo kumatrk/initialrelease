@@ -13,6 +13,13 @@
  *   php scripts/download-geolite2.php
  */
 
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo "Forbidden: this script is CLI-only.\n";
+    exit(1);
+}
+
 $accountId = null;
 $licenseKey = null;
 $outputPath = __DIR__ . '/../storage/GeoLite2-City.mmdb';

@@ -1,6 +1,8 @@
 <?php
 // Landing Pages CRUD Page
 require_once __DIR__ . '/../config/config.php';
+$__viewFile = __FILE__;
+require __DIR__ . '/_deny_direct.php';
 
 use SimpleKuma\Auth\Auth;
 use SimpleKuma\Auth\Csrf;

@@ -1286,11 +1286,7 @@ class CampaignStatsV2Service
             ];
         }
 
-        // Validate every selected level up front so expand arrows are not shown
-        // for tokens that belong to a different traffic source.
-        foreach ($dimensions as $dimKey) {
-            $this->breakdownService->assertValidGroupBy($dimKey, $campaign, $dateFrom, $dateTo, $timezone);
-        }
+        $this->breakdownService->assertValidGroupBy($dimension, $campaign, $dateFrom, $dateTo, $timezone);
         $this->assertValidParentPath($parentPath, $campaign, $dateFrom, $dateTo, $timezone);
 
         $utcRange = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $timezone);
@@ -1995,30 +1991,22 @@ class CampaignStatsV2Service
                     $sort = 'group';
                     $order = 'asc';
                 }
-            } elseif ($groupBy === 'week' && ($sort === 'clicks' || $sort === 'visitors')) {
-                // Sparse weeks still order chronologically by Monday Y-m-d group key.
-                $sort = 'group';
-                $order = 'asc';
             }
         }
 
         $sortCol = CampaignStatsExpressions::sortColumn($sort);
         $orderDir = strtolower($order) === 'asc' ? 1 : -1;
         usort($allRows, static function (array $a, array $b) use ($sortCol, $orderDir): int {
-            if ($sortCol === 'group') {
-                return CampaignStatsExpressions::compareBreakdownRowsByGroup($a, $b) * $orderDir;
-            }
             $av = $a[$sortCol] ?? 0;
             $bv = $b[$sortCol] ?? 0;
             if ($av === $bv) {
-                // Tie-break chronologically (critical for flat Offer›Hour composites).
-                return CampaignStatsExpressions::compareBreakdownRowsByGroup($a, $b) * $orderDir;
+                return strcmp((string)($a['group'] ?? ''), (string)($b['group'] ?? '')) * $orderDir;
             }
             if (is_numeric($av) && is_numeric($bv)) {
                 return ($av <=> $bv) * $orderDir;
             }
 
-            return strcmp((string) $av, (string) $bv) * $orderDir;
+            return strcmp((string)$av, (string)$bv) * $orderDir;
         });
 
         $total = count($allRows);
@@ -2550,11 +2538,9 @@ class CampaignStatsV2Service
                 $key = (string)($row["dim{$i}_key"] ?? 'N/A');
                 $label = $row["dim{$i}_label"] ?? null;
                 if ($dim === 'day_of_week' && ctype_digit($key)) {
-                    $label = CampaignStatsExpressions::formatDayOfWeekLabel((int) $key);
-                } elseif ($dim === 'hour' && ctype_digit($key)) {
-                    $label = CampaignStatsExpressions::formatHourLabel((int) $key);
+                    $label = CampaignStatsExpressions::formatDayOfWeekLabel((int)$key);
                 }
-                $display = ($label !== null && (string) $label !== '') ? (string) $label : $key;
+                $display = ($label !== null && (string)$label !== '') ? (string)$label : $key;
                 $dimValues[] = [
                     'dimension' => $dim,
                     'key' => $key,
@@ -2611,15 +2597,9 @@ class CampaignStatsV2Service
                     $dimValues = [];
                     $nameParts = [];
                     foreach ($dimensions as $i => $dim) {
-                        $key = (string) ($row["dim{$i}_key"] ?? 'N/A');
-                        $display = $key;
-                        if ($dim === 'hour' && ctype_digit($key)) {
-                            $display = CampaignStatsExpressions::formatHourLabel((int) $key);
-                        } elseif ($dim === 'day_of_week' && ctype_digit($key)) {
-                            $display = CampaignStatsExpressions::formatDayOfWeekLabel((int) $key);
-                        }
-                        $dimValues[] = ['dimension' => $dim, 'key' => $key, 'name' => $display];
-                        $nameParts[] = $display;
+                        $key = (string)($row["dim{$i}_key"] ?? 'N/A');
+                        $dimValues[] = ['dimension' => $dim, 'key' => $key, 'name' => $key];
+                        $nameParts[] = $key;
                     }
                     $byKey[$composite] = [
                         'group_key' => $composite,

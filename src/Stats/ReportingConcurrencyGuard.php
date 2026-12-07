@@ -12,12 +12,8 @@ namespace SimpleKuma\Stats;
  */
 final class ReportingConcurrencyGuard
 {
-    /**
-     * Keep low on shared hosting — each slot may hold a long SELECT.
-     * 3 lets summary + chart + one breakdown coexist without a 503 storm when
-     * the admin clicks Run Report while Overview is still refreshing.
-     */
-    public const MAX_SLOTS = 3;
+    /** Keep low on shared hosting — each slot may hold a long SELECT. */
+    public const MAX_SLOTS = 2;
 
     /**
      * @return resource|null Open lock handle to pass to release(), or null if busy

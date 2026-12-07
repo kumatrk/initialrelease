@@ -2224,9 +2224,14 @@
     }
 
     function escapeHtml(s) {
-        const d = document.createElement('div');
-        d.textContent = s;
-        return d.innerHTML;
+        // Must escape quotes: this helper is used inside HTML attributes (e.g. title="...").
+        // textContent→innerHTML leaves " intact, which enables attribute breakout / XSS.
+        return String(s ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function breakdownSortParams() {

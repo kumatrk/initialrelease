@@ -49,6 +49,10 @@ class Auth
 
     /**
      * Legacy installs with no roles: full access only outside production.
+     *
+     * Never trust HTTP_HOST / the client Host header here (spoofable). Local
+     * XAMPP with APP_ENV=production must assign real roles or set
+     * INSTALLER_DEV_MODE / APP_ENV=development explicitly.
      */
     public static function allowsLegacyNoRolesFallback(): bool
     {
@@ -58,10 +62,7 @@ class Auth
         if (defined('APP_ENV') && APP_ENV !== 'production') {
             return true;
         }
-        $host = strtolower($_SERVER['HTTP_HOST'] ?? '');
-        if ($host === 'localhost' || str_ends_with($host, '.local') || str_ends_with($host, '.test')) {
-            return true;
-        }
+
         return false;
     }
 

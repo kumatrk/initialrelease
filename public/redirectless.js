@@ -113,7 +113,8 @@
 
         const xhr = new XMLHttpRequest();
         xhr.open('GET', trackingUrl, true);
-        xhr.withCredentials = true;
+        // Tracking must not send cookies cross-origin (see track.php CORS notes).
+        xhr.withCredentials = false;
         let xhrSuccess = false;
 
         function sendPixelFallback() {

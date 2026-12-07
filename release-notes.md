@@ -4,6 +4,21 @@
 
 ---
 
+# Simple Kuma Tracker Version 1.1.5.44
+
+## Changes in 1.1.5.44
+
+### Security hardening (credit: UnknownEpsilon001)
+- Hardened authentication / admin access checks so spoofable request headers cannot grant elevated access
+- Hardened Campaign Stats (and create-wizard) HTML escaping used in UI attributes
+- Additional protections for installer access, sensitive web paths, direct view/script execution, update-bridge permissions, notification settings that can affect password-reset delivery, Honeycomb addon mutating API calls, and redirectless tracking CORS
+- Stronger click ID generation; shipped cron / maintenance scripts refuse non-CLI HTTP execution (continue running them via PHP CLI / crontab)
+- Adds `SECURITY.md` with private vulnerability reporting guidance
+- **No migration.** Does not change click, conversion, cost, or summary KPI meaning. Config / `.env` / storage remain preserved on Update Now
+- Thanks to **UnknownEpsilon001** for responsible disclosure
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.43
 
 ## Changes in 1.1.5.43

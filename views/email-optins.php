@@ -1,5 +1,7 @@
 <?php
 require_once __DIR__ . '/../config/config.php';
+$__viewFile = __FILE__;
+require __DIR__ . '/_deny_direct.php';
 require_once __DIR__ . '/../src/Utils/Formatter.php';
 require_once __DIR__ . '/../src/Stats/EmailOptinStatsService.php';
 require_once __DIR__ . '/../src/Stats/ConversionsQueryService.php';

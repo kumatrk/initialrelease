@@ -44,22 +44,18 @@ class InstallerLock
 
     /**
      * Local / dev hosts may access installer even when installed (for retesting).
+     *
+     * Uses the TCP peer address only — never HTTP_HOST (client-spoofable).
      */
     public static function isLocalHost(): bool
     {
-        $host = strtolower($_SERVER['HTTP_HOST'] ?? '');
-
-        if ($host === '') {
+        $remote = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        if ($remote === '127.0.0.1' || $remote === '::1') {
             return true;
         }
 
-        $host = preg_replace('/:\d+$/', '', $host) ?? $host;
-
-        if (in_array($host, ['localhost', '127.0.0.1', '::1'], true)) {
-            return true;
-        }
-
-        if (str_ends_with($host, '.local') || str_ends_with($host, '.test')) {
+        // IPv4 loopback range (rare non-127.0.0.1 forms)
+        if (str_starts_with($remote, '127.')) {
             return true;
         }
 

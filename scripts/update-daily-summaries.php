@@ -16,6 +16,7 @@
  */
 
 require_once __DIR__ . '/../vendor/autoload.php';
+\SimpleKuma\Cron\CliOnly::assertOrExit();
 require_once __DIR__ . '/../config/config.php';
 
 use SimpleKuma\Stats\CampaignStatsExpressions;

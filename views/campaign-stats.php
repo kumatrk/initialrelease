@@ -1,5 +1,7 @@
 <?php
 /** Campaign Stats — main reporting workspace. */
+$__viewFile = __FILE__;
+require __DIR__ . '/_deny_direct.php';
 
 use SimpleKuma\Auth\Csrf;
 use SimpleKuma\Entity\Campaign;
@@ -441,170 +443,22 @@ $statsJsVer = file_exists($statsJsPath) ? (string)filemtime($statsJsPath) : '1';
     </div>
 
     <div class="stats-v2-panel stats-v2-panel-funnel" data-panel="funnel">
-        <div class="card stats-v2-funnel-analytics-card">
-            <div class="stats-v2-funnel-hero">
-                <div class="stats-v2-funnel-hero-left">
-                    <h2 class="stats-v2-funnel-hero-title">Deep Funnel Analytics</h2>
-                    <span class="stats-v2-funnel-addon-badge">Add-on</span>
-                </div>
-                <p class="stats-v2-funnel-hero-sub" id="stats-v2-funnel-campaign-label">Campaign</p>
-            </div>
-            <div class="stats-v2-funnel-kpi" id="stats-v2-funnel-kpi" aria-live="polite"></div>
+        <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin:0 0 8px;">Funnel levels</h3>
+            <p style="margin:0 0 12px;font-size:13px;color:#666;">Drop-off by level. Click a step chip to focus paths through that node.</p>
+            <div id="stats-v2-funnel-levels" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
         </div>
-
-        <div class="card stats-v2-funnel-insights-card" id="stats-v2-funnel-insights-wrap">
-            <div class="stats-v2-funnel-insights-head">
-                <div class="stats-v2-funnel-insights-title">
-                    <span class="stats-v2-funnel-insights-bulb" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12c.6.6 1 1.5 1 2.4V18h6v-1.6c0-.9.4-1.8 1-2.4A7 7 0 0 0 12 2z"/></svg>
-                    </span>
-                    <strong>Campaign insights</strong>
-                    <span class="stats-v2-funnel-insights-badge" id="stats-v2-funnel-insights-badge" hidden>0 opportunities</span>
-                </div>
-                <button type="button" class="stats-v2-funnel-insight-more" id="stats-v2-funnel-insight-more" hidden>View all insights →</button>
-            </div>
-            <div id="stats-v2-funnel-insights" class="stats-v2-funnel-insights"></div>
-            <div id="stats-v2-funnel-insights-extra" class="stats-v2-funnel-insights-extra" hidden></div>
+        <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin:0 0 8px;">Steps (LP / offer slots)</h3>
+            <div id="stats-v2-funnel-steps" style="overflow-x:auto;"></div>
         </div>
-
-        <div class="stats-v2-funnel-subnav" role="tablist" aria-label="Funnel views">
-            <button type="button" class="stats-v2-funnel-subtab active" data-funnel-view="flow" role="tab" aria-selected="true">Flow</button>
-            <button type="button" class="stats-v2-funnel-subtab" data-funnel-view="levels" role="tab" aria-selected="false">Levels</button>
-            <button type="button" class="stats-v2-funnel-subtab" data-funnel-view="paths" role="tab" aria-selected="false">Paths</button>
-            <div class="stats-v2-funnel-focus-wrap">
-                <span id="stats-v2-funnel-node-label" class="stats-v2-funnel-focus-label">All journeys</span>
-                <div class="stats-v2-funnel-filter-menu">
-                    <button type="button" class="stats-v2-funnel-filter-toggle" id="stats-v2-funnel-filter-toggle" aria-expanded="false" aria-controls="stats-v2-funnel-filter-panel">Filter</button>
-                    <div class="stats-v2-funnel-filter-panel" id="stats-v2-funnel-filter-panel" hidden>
-                        <p class="stats-v2-funnel-filter-heading">Chart options</p>
-                        <button type="button" class="stats-v2-funnel-mode-btn stats-v2-funnel-filter-row" id="stats-v2-funnel-hide-exits" data-funnel-hide-exits aria-pressed="true">Hide exits</button>
-                        <p class="stats-v2-funnel-filter-heading">Ribbons</p>
-                        <div class="stats-v2-funnel-filter-stack" role="group" aria-label="Ribbon volume">
-                            <button type="button" class="stats-v2-funnel-mode-btn stats-v2-funnel-filter-row" data-funnel-sankey-volume="all">All ribbons</button>
-                            <button type="button" class="stats-v2-funnel-mode-btn stats-v2-funnel-filter-row active" data-funnel-sankey-volume="hide_thin">Hide thin</button>
-                            <button type="button" class="stats-v2-funnel-mode-btn stats-v2-funnel-filter-row" data-funnel-sankey-volume="major">Major only</button>
-                        </div>
-                    </div>
-                </div>
-                <button type="button" class="btn btn-sm btn-secondary" id="stats-v2-funnel-clear-node" data-funnel-clear-focus hidden aria-hidden="true">Clear focus</button>
+        <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+                <h3 style="margin:0;">User paths</h3>
+                <button type="button" class="btn btn-sm btn-secondary" id="stats-v2-funnel-clear-node">Clear node filter</button>
             </div>
-        </div>
-
-        <div class="stats-v2-funnel-view active" data-funnel-panel="flow">
-            <div class="card stats-v2-funnel-card stats-v2-funnel-flow-primary">
-                <div class="stats-v2-funnel-card-head">
-                    <h3>Funnel flow</h3>
-                    <div class="stats-v2-funnel-flow-actions">
-                        <div class="stats-v2-funnel-sankey-modes" role="group" aria-label="Flow metric">
-                            <button type="button" class="stats-v2-funnel-mode-btn active" data-funnel-sankey-mode="visitors">Visitors</button>
-                            <button type="button" class="stats-v2-funnel-mode-btn" data-funnel-sankey-mode="conversions">Conversions</button>
-                            <button type="button" class="stats-v2-funnel-mode-btn" data-funnel-sankey-mode="revenue">Revenue</button>
-                        </div>
-                    </div>
-                </div>
-
-                <div id="stats-v2-funnel-retention" class="stats-v2-funnel-sankey-cols" aria-label="Level reach"></div>
-                <div id="stats-v2-funnel-sankey" class="stats-v2-funnel-sankey" hidden></div>
-
-                <div class="stats-v2-funnel-flow-footer">
-                    <div class="stats-v2-funnel-slot-legend" role="group" aria-label="Filter by slot">
-                        <button type="button" data-slot="1" title="Show Slot 1 paths only">Slot 1</button>
-                        <button type="button" data-slot="2" title="Show Slot 2 paths only">Slot 2</button>
-                        <button type="button" data-slot="3" title="Show Slot 3 paths only">Slot 3</button>
-                        <button type="button" data-slot="4" title="Show Slot 4 paths only">Slot 4</button>
-                        <button type="button" data-slot="5" title="Show Slot 5 paths only">Slot 5</button>
-                        <button type="button" data-slot="exit" title="Toggle exit ribbons" id="stats-v2-funnel-legend-exit">Exit</button>
-                    </div>
-                    <p class="stats-v2-funnel-help" id="stats-v2-funnel-flow-help">Click any node to inspect</p>
-                    <button type="button" class="btn btn-sm btn-secondary" id="stats-v2-funnel-clear-flow-footer" data-funnel-clear-focus hidden aria-hidden="true">Clear focus</button>
-                </div>
-
-                <div class="stats-v2-funnel-flow-links">
-                    <button type="button" class="stats-v2-funnel-text-link" data-funnel-open-details="offers-paths">Offer performance</button>
-                    <button type="button" class="stats-v2-funnel-text-link" data-funnel-open-details="offers-paths">Top paths</button>
-                    <button type="button" class="stats-v2-funnel-text-link" data-funnel-open-details="edges">Advanced details</button>
-                </div>
-            </div>
-
-            <details class="card stats-v2-funnel-card stats-v2-funnel-details" id="stats-v2-funnel-details-offers-paths">
-                <summary>Offer &amp; path tables</summary>
-                <div class="stats-v2-funnel-flow-grid">
-                    <div>
-                        <h4>Offer performance</h4>
-                        <div id="stats-v2-funnel-offers" class="stats-v2-table-scroll"></div>
-                        <div id="stats-v2-funnel-rev-bars" class="stats-v2-funnel-mini-bars" style="margin-top:12px"></div>
-                    </div>
-                    <div>
-                        <h4>Top paths</h4>
-                        <div id="stats-v2-funnel-top-paths" class="stats-v2-table-scroll"></div>
-                        <h4 style="margin-top:14px">Where traffic is lost</h4>
-                        <div id="stats-v2-funnel-loss-bars" class="stats-v2-funnel-mini-bars"></div>
-                    </div>
-                </div>
-            </details>
-
-            <details class="card stats-v2-funnel-card stats-v2-funnel-details" id="stats-v2-funnel-details-edges">
-                <summary>Advanced details — observed transitions</summary>
-                <p class="stats-v2-funnel-help">Edges derived from path aggregates (no click scan).</p>
-                <div id="stats-v2-funnel-edges" class="stats-v2-table-scroll"></div>
-            </details>
-        </div>
-
-        <div class="stats-v2-funnel-view" data-funnel-panel="levels">
-            <div class="card stats-v2-funnel-card">
-                <div class="stats-v2-funnel-card-head">
-                    <div>
-                        <h3>Landing page performance</h3>
-                        <p class="stats-v2-funnel-help">Drop-off rate and entry volume · Select a landing page.</p>
-                    </div>
-                    <label class="stats-v2-funnel-metric-label" for="stats-v2-funnel-matrix-metric">Metric
-                        <select id="stats-v2-funnel-matrix-metric" aria-label="Matrix metric">
-                            <option value="drop_off_pct">Drop-off %</option>
-                            <option value="entries">Entries</option>
-                            <option value="continuation_rate">Continuation %</option>
-                            <option value="downstream_cr">Downstream CR</option>
-                            <option value="downstream_revenue">Downstream revenue</option>
-                            <option value="rpe">RPE</option>
-                        </select>
-                    </label>
-                </div>
-                <div id="stats-v2-funnel-matrix" class="stats-v2-funnel-matrix-wrap"></div>
-                <div id="stats-v2-funnel-matrix-legend" class="stats-v2-funnel-matrix-legend"></div>
-                <div id="stats-v2-funnel-matrix-select" class="stats-v2-funnel-matrix-select muted">Select a cell for details.</div>
-            </div>
-            <details class="card stats-v2-funnel-card stats-v2-funnel-details">
-                <summary>Steps detail</summary>
-                <div id="stats-v2-funnel-steps" class="stats-v2-table-scroll"></div>
-            </details>
-        </div>
-
-        <div class="stats-v2-funnel-view" data-funnel-panel="paths">
-            <div class="card stats-v2-funnel-card">
-                <div class="stats-v2-funnel-card-head">
-                    <h3>Path performance</h3>
-                    <div class="stats-v2-funnel-path-controls">
-                        <div class="stats-v2-funnel-path-filters" role="group" aria-label="Path status filter">
-                            <button type="button" class="stats-v2-funnel-path-filter active" data-path-filter="all">All paths</button>
-                            <button type="button" class="stats-v2-funnel-path-filter" data-path-filter="offer_reached">Offer reached</button>
-                            <button type="button" class="stats-v2-funnel-path-filter" data-path-filter="abandoned">Abandoned</button>
-                            <button type="button" class="stats-v2-funnel-path-filter" data-path-filter="converted">Converted</button>
-                        </div>
-                        <label>Sort
-                            <select id="stats-v2-funnel-path-sort" aria-label="Path sort">
-                                <option value="revenue">Revenue</option>
-                                <option value="conversions">Conversions</option>
-                                <option value="visitors">Visitors</option>
-                                <option value="cr">CR</option>
-                                <option value="offer_clicks">Offer clicks</option>
-                            </select>
-                        </label>
-                        <label class="stats-v2-checkbox"><input type="checkbox" id="stats-v2-funnel-hide-zero" checked> Hide zero traffic</label>
-                    </div>
-                </div>
-                <p class="stats-v2-funnel-help">Compact slot chips. Hover for full names. Early offer CTAs show as skip (not Exit). Expand a row for journey stats.</p>
-                <div id="stats-v2-funnel-paths"></div>
-                <div id="stats-v2-funnel-paths-pager" class="stats-v2-funnel-pager"></div>
-            </div>
+            <p id="stats-v2-funnel-node-label" style="margin:0 0 12px;font-size:13px;color:#666;">Showing all paths for the date range.</p>
+            <div id="stats-v2-funnel-paths" style="overflow-x:auto;"></div>
         </div>
     </div>
     <?php endif; ?>

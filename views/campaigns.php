@@ -1,6 +1,8 @@
 <?php
 // Campaigns CRUD Page
 require_once __DIR__ . '/../config/config.php';
+$__viewFile = __FILE__;
+require __DIR__ . '/_deny_direct.php';
 require_once __DIR__ . '/../src/Utils/Formatter.php';
 use SimpleKuma\Utils\Formatter;
 
@@ -3378,7 +3380,6 @@ if ($editCampaign && isset($editCampaign['id'])) {
                             'prefer_export_on_create' => false,
                             'embedded' => true,
                             'show_link_helper' => true,
-                            'campaign_base_url' => Formatter::getCampaignBaseUrl($editCampaign ?? null),
                         ]);
                     }
                     ?>

@@ -145,8 +145,9 @@ AddDefaultCharset UTF-8
     </IfModule>
 </FilesMatch>
 
-# Block access to scripts directory if somehow accessible
+# Block sensitive trees if the request is somehow routed through public/
+# (subdirectory-safe: match path segment, not only ^/scripts/)
 <IfModule mod_rewrite.c>
-    RewriteCond %{REQUEST_URI} ^/scripts/
-    RewriteRule .* - [F,L]
+    RewriteRule (^|/)(\.git|\.cursor|\.taskmaster)(/|$) - [F,L]
+    RewriteRule (^|/)(scripts|storage|config|views|src|database|vendor|demo-build)(/|$) - [F,L]
 </IfModule>

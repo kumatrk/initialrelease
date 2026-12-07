@@ -354,35 +354,17 @@ final class CampaignStatsMultiService
             }
         }
 
-        // Match single-campaign time dims: default metric sort → chronological group order.
-        if (in_array($groupBy, ['hour', 'date', 'week', 'day_of_week'], true)
-            && ($sort === 'clicks' || $sort === 'visitors')
-        ) {
-            $sort = 'group';
-            $order = 'asc';
-        }
-
-        // Time dims store a sortable key in group (0–23 / YYYY-MM-DD / weekday index).
-        // Sorting by name must use that key — labels like "1 AM" / "1 PM" sort alphabetically.
-        $timeDims = ['hour', 'date', 'week', 'day_of_week'];
-        $sortByGroup = ($sort === 'group' || $sort === 'name')
-            && in_array($groupBy, $timeDims, true);
-        $sortKey = ($sort === 'group' || $sort === 'name')
-            ? ($sortByGroup ? 'group' : 'name')
-            : $sort;
-        $orderDir = strtolower($order) === 'asc' ? 1 : -1;
-        usort($rows, static function (array $a, array $b) use ($sortKey, $sortByGroup, $orderDir): int {
-            if ($sortByGroup || $sortKey === 'group') {
-                return CampaignStatsExpressions::compareBreakdownRowsByGroup($a, $b) * $orderDir;
-            }
+        $sortKey = $sort === 'group' || $sort === 'name' ? 'name' : $sort;
+        usort($rows, static function (array $a, array $b) use ($sortKey, $order): int {
             $av = $a[$sortKey] ?? $a['clicks'] ?? 0;
             $bv = $b[$sortKey] ?? $b['clicks'] ?? 0;
-            if ($av == $bv) {
-                return CampaignStatsExpressions::compareBreakdownRowsByGroup($a, $b) * $orderDir;
+            if (is_string($av) || is_string($bv)) {
+                $cmp = strcasecmp((string) $av, (string) $bv);
+            } else {
+                $cmp = $av <=> $bv;
             }
-            $cmp = CampaignStatsExpressions::compareSortKeys($av, $bv);
 
-            return $cmp * $orderDir;
+            return $order === 'asc' ? $cmp : -$cmp;
         });
 
         $total = count($rows);

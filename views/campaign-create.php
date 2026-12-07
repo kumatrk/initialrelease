@@ -3,6 +3,8 @@
  * Campaign creation wizard (parallel to classic ?page=campaign-list&action=add)
  */
 require_once __DIR__ . '/../config/config.php';
+$__viewFile = __FILE__;
+require __DIR__ . '/_deny_direct.php';
 require_once __DIR__ . '/../src/Utils/Formatter.php';
 require_once __DIR__ . '/../src/Release/TrafficSourceReleaseHelper.php';
 require_once __DIR__ . '/../src/Campaign/CampaignFormParser.php';

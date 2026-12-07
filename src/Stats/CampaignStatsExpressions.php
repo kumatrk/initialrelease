@@ -756,49 +756,6 @@ class CampaignStatsExpressions
         return $allowed[$sort] ?? 'clicks';
     }
 
-    /**
-     * Compare two scalar breakdown keys chronologically when numeric (hour 0–23, DoW 0–6, ids).
-     */
-    public static function compareSortKeys(mixed $a, mixed $b): int
-    {
-        if (is_numeric($a) && is_numeric($b)) {
-            return $a <=> $b;
-        }
-
-        return strcasecmp((string) $a, (string) $b);
-    }
-
-    /**
-     * Chronological / stable Name-column compare for breakdown rows.
-     * Prefers per-dimension dim_values keys so flat composites with hour (…\\x1f10 vs …\\x1f2)
-     * do not sort as plain strings. Falls back to group / group_key.
-     *
-     * @param array<string, mixed> $a
-     * @param array<string, mixed> $b
-     */
-    public static function compareBreakdownRowsByGroup(array $a, array $b): int
-    {
-        $aDims = $a['dim_values'] ?? null;
-        $bDims = $b['dim_values'] ?? null;
-        if (is_array($aDims) && is_array($bDims) && $aDims !== [] && count($aDims) === count($bDims)) {
-            foreach ($aDims as $i => $dv) {
-                $ak = $dv['key'] ?? '';
-                $bk = $bDims[$i]['key'] ?? '';
-                $cmp = self::compareSortKeys($ak, $bk);
-                if ($cmp !== 0) {
-                    return $cmp;
-                }
-            }
-
-            return 0;
-        }
-
-        return self::compareSortKeys(
-            $a['group'] ?? $a['group_key'] ?? '',
-            $b['group'] ?? $b['group_key'] ?? ''
-        );
-    }
-
     private static function sanitizeTimezoneOffset(string $offset): string
     {
         if (preg_match('/^[+-]\d{2}:\d{2}$/', $offset) === 1) {

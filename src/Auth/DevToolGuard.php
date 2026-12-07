@@ -31,12 +31,8 @@ final class DevToolGuard
         if ($permission && (
             $permission->hasPermission(Permission::PERM_SETTINGS_EDIT)
             || $permission->hasPermission(Permission::PERM_USER_MANAGE)
+            || \SimpleKuma\Auth\SingleAdminMode::isEnabled()
         )) {
-            return;
-        }
-
-        // Legacy installs with no roles: allow only outside production
-        if (Auth::allowsLegacyNoRolesFallback() && empty($_SESSION['role_ids'] ?? [])) {
             return;
         }
 
