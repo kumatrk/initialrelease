@@ -1,3 +1,18 @@
+# Simple Kuma Tracker Version 1.1.5.47
+
+## Changes in 1.1.5.47
+
+### Redirect rules: pass click_id on custom redirects
+- Custom redirect (rule) destinations now resolve `{click_id}` / `{clickid}` and append `click_id=` when missing — same tracking handshake as offer URLs
+- Fixes affiliate postbacks (e.g. `sub1={click_id}`) when most traffic exits via redirect rules instead of the offer
+- Origin (`Redirector` / LP→offer) + Edge Worker parity
+- **No migration.** Edge users: Sync campaigns then Deploy Worker after Update Now
+
+### Upgrade notes
+- Config / `.env` / storage preserved
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.46
 
 ## Changes in 1.1.5.46

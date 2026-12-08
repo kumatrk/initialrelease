@@ -166,6 +166,10 @@ class Redirector
             // For rule redirects, we can't determine if it's an offer, so leave lp_click as false
             $cost = $this->captureCost($campaign, $params, $detectedTrafficSourceId, $trafficSourceConfig);
             $slugId = isset($campaign['slug_id']) ? (int)$campaign['slug_id'] : null;
+            // Resolve {click_id} / append click_id= (same as offer path — rules used to skip this)
+            $ruleRedirect = RedirectRuleDestination::finalize($ruleRedirect, $clickId, $campaign, [
+                'click_id' => $clickId,
+            ]);
             $visit = $this->storeClick(
                 $campaign['id'],
                 $clickId,
@@ -258,6 +262,9 @@ class Redirector
             if ($ruleRedirect) {
                 // Store click before redirect
                 $slugId = isset($campaign['slug_id']) ? (int)$campaign['slug_id'] : null;
+                $ruleRedirect = RedirectRuleDestination::finalize($ruleRedirect, $clickId, $campaign, [
+                    'click_id' => $clickId,
+                ]);
                 $visit = $this->storeClick(
                     $campaign['id'],
                     $clickId,

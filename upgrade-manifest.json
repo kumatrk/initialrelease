@@ -2,8 +2,8 @@
   "schema": "simplekuma-upgrade-manifest",
   "schema_version": 1,
   "release": {
-    "version": "1.1.5.46",
-    "release_date": "2026-12-07",
+    "version": "1.1.5.47",
+    "release_date": "2026-12-08",
     "channel": "stable"
   },
   "purpose": "Overlay this release onto an existing install without replacing config, storage, or database data.",
@@ -287,7 +287,7 @@
   ],
   "success_criteria": [
     "config/config.php SHA-256 unchanged after --apply",
-    "version.php reports 1.1.5.46",
+    "version.php reports 1.1.5.47",
     "migrations through 116 applied or already present",
     "campaigns visible in admin",
     "legacy /km/ tracking links still work",

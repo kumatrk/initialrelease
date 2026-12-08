@@ -50,7 +50,8 @@ async function handleRequest(request, env, ctx) {
   // campaign_click rules first
   const ruleUrl = matchRedirectRule(campaign, params, enrichment, 'campaign_click');
   if (ruleUrl) {
-    const finalUrl = appendAllowedParams(ruleUrl, clickId, params, campaign, false);
+    // Same as origin RedirectRuleDestination: replace {click_id} + append click_id=
+    const finalUrl = buildDestinationUrl(ruleUrl, clickId, params, campaign, false);
     ctx.waitUntil(
       postClick(env, buildPayload(campaign, clickId, params, enrichment, {
         offer_id: null,
@@ -92,7 +93,7 @@ async function handleRequest(request, env, ctx) {
   let destUrl = destination.url;
   const isDto = destination.type === 'offer';
   // Offer URL suffix (offer override → network default) before tokens — origin parity.
-  // Redirect-rule destinations do not get a suffix (Redirector skips suffix there too).
+  // Redirect-rule destinations use buildDestinationUrl (token replace + click_id=), not offer suffix.
   if (isDto) {
     destUrl = applyOfferUrlSuffix(destUrl, destination.url_suffix);
   }
@@ -101,8 +102,8 @@ async function handleRequest(request, env, ctx) {
     const offerRule = matchRedirectRule(campaign, params, enrichment, 'offer_click');
     if (offerRule) {
       destUrl = offerRule;
-      // Rule destinations match origin: raw URL + allowlisted params
-      const finalUrl = appendAllowedParams(destUrl, clickId, params, campaign, true);
+      // Origin RedirectRuleDestination: {click_id} replace + click_id= append
+      const finalUrl = buildDestinationUrl(destUrl, clickId, params, campaign, true);
       ctx.waitUntil(
         postClick(env, buildPayload(campaign, clickId, params, enrichment, {
           offer_id: destination.id,

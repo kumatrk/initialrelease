@@ -72,6 +72,7 @@ class LPRotator
         // Check rule-based redirects (on offer click)
         $ruleRedirect = $this->checkRedirectRules($campaign, $clickParams, 'offer_click');
         if ($ruleRedirect) {
+            $ruleRedirect = RedirectRuleDestination::finalize($ruleRedirect, $clickId, $campaign, $click);
             // Update click record to mark redirect rule match + final exit
             $this->markRedirectRuleMatch($clickId, $ruleRedirect);
             // Outbound offer click: apply campaign cloaking
