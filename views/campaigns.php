@@ -637,8 +637,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $operator = trim((string) ($ruleOperators[$idx] ?? ''));
             $ruleValue = (string) ($ruleValues[$idx] ?? '');
             $ruleUrl = trim((string) ($ruleUrls[$idx] ?? ''));
-            // Empty match value is valid for not_equals / not_in_list (e.g. "has fbclid").
-            $valueAllowedEmpty = in_array($operator, ['not_equals', 'not_in_list'], true);
+            // Empty match value OK for is_empty / is_not_empty / not_equals (has param) / equals "" (missing).
+            $valueAllowedEmpty = \SimpleKuma\Tracking\RedirectRuleOperators::valueOptional($operator);
             if (
                 empty($tokenIdentifier)
                 || $operator === ''
@@ -680,7 +680,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $extraTokenId = (string) $extraTokenId;
                     $extraOp = trim((string) ($extraOperators[$ei] ?? ''));
                     $extraVal = (string) ($extraValues[$ei] ?? '');
-                    $extraEmptyOk = in_array($extraOp, ['not_equals', 'not_in_list'], true);
+                    $extraEmptyOk = \SimpleKuma\Tracking\RedirectRuleOperators::valueOptional($extraOp);
                     if ($extraTokenId === '' || $extraOp === '' || ($extraVal === '' && !$extraEmptyOk)) {
                         continue;
                     }
@@ -2985,8 +2985,11 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                             <option value="in_list" <?= ($rule['operator'] ?? '') === 'in_list' ? 'selected' : '' ?>>In List</option>
                                             <option value="not_in_list" <?= ($rule['operator'] ?? '') === 'not_in_list' ? 'selected' : '' ?>>Not In List</option>
                                             <option value="contains" <?= ($rule['operator'] ?? '') === 'contains' ? 'selected' : '' ?>>Contains</option>
+                                            <option value="not_contains" <?= ($rule['operator'] ?? '') === 'not_contains' ? 'selected' : '' ?>>Doesn't Contain</option>
                                             <option value="starts_with" <?= ($rule['operator'] ?? '') === 'starts_with' ? 'selected' : '' ?>>Starts With</option>
                                             <option value="ends_with" <?= ($rule['operator'] ?? '') === 'ends_with' ? 'selected' : '' ?>>Ends With</option>
+                                            <option value="is_not_empty" <?= ($rule['operator'] ?? '') === 'is_not_empty' ? 'selected' : '' ?>>Exists (is not empty)</option>
+                                            <option value="is_empty" <?= ($rule['operator'] ?? '') === 'is_empty' ? 'selected' : '' ?>>Is Empty (missing)</option>
                                         </select>
                                     </div>
                                     <div>
@@ -3036,7 +3039,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                         <div>
                                             <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">Operator</label>
                                             <select name="redirect_rule_extra_operator[<?= (int) $idx ?>][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;">
-                                                <?php foreach (['equals','not_equals','in_list','not_in_list','contains','starts_with','ends_with'] as $op): ?>
+                                                <?php foreach (['equals','not_equals','in_list','not_in_list','contains','not_contains','starts_with','ends_with','is_not_empty','is_empty'] as $op): ?>
                                                 <option value="<?= $op ?>" <?= ($extraCond['operator'] ?? '') === $op ? 'selected' : '' ?>><?= htmlspecialchars($op) ?></option>
                                                 <?php endforeach; ?>
                                             </select>
@@ -6220,8 +6223,11 @@ if (!empty(\$_GET['click_id'])) {
                             <option value="in_list">In List</option>
                             <option value="not_in_list">Not In List</option>
                             <option value="contains">Contains</option>
+                            <option value="not_contains">Doesn't Contain</option>
                             <option value="starts_with">Starts With</option>
                             <option value="ends_with">Ends With</option>
+                            <option value="is_not_empty">Exists (is not empty)</option>
+                            <option value="is_empty">Is Empty (missing)</option>
                         </select>
                     </div>
                     <div>
@@ -6293,17 +6299,20 @@ if (!empty(\$_GET['click_id'])) {
                     <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">Operator</label>
                     <select name="redirect_rule_extra_operator[${idx}][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;">
                         <option value="equals">equals</option>
-                        <option value="not_equals" selected>not_equals</option>
+                        <option value="not_equals">not_equals</option>
                         <option value="in_list">in_list</option>
                         <option value="not_in_list">not_in_list</option>
                         <option value="contains">contains</option>
+                        <option value="not_contains">not_contains</option>
                         <option value="starts_with">starts_with</option>
                         <option value="ends_with">ends_with</option>
+                        <option value="is_not_empty" selected>is_not_empty (exists)</option>
+                        <option value="is_empty">is_empty (missing)</option>
                     </select>
                 </div>
                 <div>
                     <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">Value</label>
-                    <input type="text" name="redirect_rule_extra_value[${idx}][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="Empty OK for not_equals (has param)">
+                    <input type="text" name="redirect_rule_extra_value[${idx}][]" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="Leave empty for is_empty / is_not_empty">
                 </div>
                 <div>
                     <label style="display:block;font-size:11px;font-weight:500;margin-bottom:4px;">Case</label>

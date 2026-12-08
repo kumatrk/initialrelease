@@ -63,6 +63,7 @@ $accountEmail = trim($_POST['email'] ?? ($currentUser['email'] ?? ''));
                             <option value="Europe/London" <?= $accountNormalizedTimezone === 'Europe/London' ? 'selected' : '' ?>>London (GMT/BST)</option>
                             <option value="Europe/Paris" <?= $accountNormalizedTimezone === 'Europe/Paris' ? 'selected' : '' ?>>Paris (CET)</option>
                             <option value="Europe/Berlin" <?= $accountNormalizedTimezone === 'Europe/Berlin' ? 'selected' : '' ?>>Berlin (CET)</option>
+                            <option value="Europe/Sofia" <?= $accountNormalizedTimezone === 'Europe/Sofia' ? 'selected' : '' ?>>Sofia, Bulgaria (EET/EEST)</option>
                             <option value="Europe/Moscow" <?= $accountNormalizedTimezone === 'Europe/Moscow' ? 'selected' : '' ?>>Moscow (MSK)</option>
                         </optgroup>
                         <optgroup label="Asia Pacific">

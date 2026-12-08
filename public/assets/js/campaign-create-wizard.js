@@ -1158,8 +1158,11 @@
             '<option value="in_list"' + (op === 'in_list' ? ' selected' : '') + '>In List</option>' +
             '<option value="not_in_list"' + (op === 'not_in_list' ? ' selected' : '') + '>Not In List</option>' +
             '<option value="contains"' + (op === 'contains' ? ' selected' : '') + '>Contains</option>' +
+            '<option value="not_contains"' + (op === 'not_contains' ? ' selected' : '') + '>Doesn\'t Contain</option>' +
             '<option value="starts_with"' + (op === 'starts_with' ? ' selected' : '') + '>Starts With</option>' +
             '<option value="ends_with"' + (op === 'ends_with' ? ' selected' : '') + '>Ends With</option>' +
+            '<option value="is_not_empty"' + (op === 'is_not_empty' ? ' selected' : '') + '>Exists (is not empty)</option>' +
+            '<option value="is_empty"' + (op === 'is_empty' ? ' selected' : '') + '>Is Empty (missing)</option>' +
             '</select></div>' +
             '<div><label style="display:block;font-size:12px;font-weight:500;margin-bottom:4px;">Value to Match</label>' +
             '<input type="text" name="redirect_rule_value[]" value="' + escapeHtml(val) + '" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="Value (or list: a,b,c)"></div>' +

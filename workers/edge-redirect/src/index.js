@@ -308,14 +308,21 @@ function redirectRuleConditions(rule) {
 function conditionMatches(campaign, params, enrichment, cond) {
   const actual = resolveRuleValue(campaign, params, enrichment, cond);
   const operator = cond.operator || 'equals';
-  // Mirror origin: empty values skip unless not_equals / not_in_list
-  if ((actual === null || actual === undefined || String(actual) === '')
-    && operator !== 'not_equals'
-    && operator !== 'not_in_list') {
+  const actualStr = String(actual == null ? '' : actual);
+  // Mirror origin RedirectRuleOperators::emptyTokenOperators
+  const emptyOk = (
+    operator === 'equals'
+    || operator === 'not_equals'
+    || operator === 'not_in_list'
+    || operator === 'not_contains'
+    || operator === 'is_empty'
+    || operator === 'is_not_empty'
+  );
+  if (actualStr === '' && !emptyOk) {
     return false;
   }
   return compareValues(
-    String(actual == null ? '' : actual),
+    actualStr,
     String(cond.value || ''),
     operator,
     !!cond.case_sensitive
@@ -374,11 +381,13 @@ function compareValues(actual, expected, operator, caseSensitive) {
     case 'not_equals':
       return a !== e;
     case 'contains':
-      return a.includes(e);
+      return e !== '' && a.includes(e);
+    case 'not_contains':
+      return e === '' || !a.includes(e);
     case 'starts_with':
-      return a.startsWith(e);
+      return e !== '' && a.startsWith(e);
     case 'ends_with':
-      return a.endsWith(e);
+      return e !== '' && a.endsWith(e);
     case 'in_list': {
       const parts = e.split(/[\r\n,]+/).map((p) => p.trim()).filter(Boolean);
       return parts.indexOf(a) !== -1;
@@ -387,6 +396,10 @@ function compareValues(actual, expected, operator, caseSensitive) {
       const parts = e.split(/[\r\n,]+/).map((p) => p.trim()).filter(Boolean);
       return parts.indexOf(a) === -1;
     }
+    case 'is_empty':
+      return a === '';
+    case 'is_not_empty':
+      return a !== '';
     case 'equals':
     default:
       return a === e;

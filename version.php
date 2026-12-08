@@ -5,7 +5,7 @@
  */
 
 return [
-    'version' => '1.1.5.45',
+    'version' => '1.1.5.46',
     'release_date' => '2026-12-07',
     'channel' => 'stable'
 ];

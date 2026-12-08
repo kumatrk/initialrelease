@@ -1031,6 +1031,7 @@ $db->close();
                                         <option value="Europe/London" <?= ($editOffer['schedule_timezone'] ?? 'UTC') === 'Europe/London' ? 'selected' : '' ?>>London (GMT/BST)</option>
                                         <option value="Europe/Paris" <?= ($editOffer['schedule_timezone'] ?? 'UTC') === 'Europe/Paris' ? 'selected' : '' ?>>Paris (CET)</option>
                                         <option value="Europe/Berlin" <?= ($editOffer['schedule_timezone'] ?? 'UTC') === 'Europe/Berlin' ? 'selected' : '' ?>>Berlin (CET)</option>
+                                        <option value="Europe/Sofia" <?= ($editOffer['schedule_timezone'] ?? 'UTC') === 'Europe/Sofia' ? 'selected' : '' ?>>Sofia, Bulgaria (EET/EEST)</option>
                                         <option value="Europe/Moscow" <?= ($editOffer['schedule_timezone'] ?? 'UTC') === 'Europe/Moscow' ? 'selected' : '' ?>>Moscow (MSK)</option>
                                     </optgroup>
                                     <optgroup label="Asia & Pacific">
@@ -1135,6 +1136,7 @@ $db->close();
                                         <option value="Europe/London" <?= ($editOffer['cap_timezone'] ?? 'UTC') === 'Europe/London' ? 'selected' : '' ?>>London (GMT/BST)</option>
                                         <option value="Europe/Paris" <?= ($editOffer['cap_timezone'] ?? 'UTC') === 'Europe/Paris' ? 'selected' : '' ?>>Paris (CET)</option>
                                         <option value="Europe/Berlin" <?= ($editOffer['cap_timezone'] ?? 'UTC') === 'Europe/Berlin' ? 'selected' : '' ?>>Berlin (CET)</option>
+                                        <option value="Europe/Sofia" <?= ($editOffer['cap_timezone'] ?? 'UTC') === 'Europe/Sofia' ? 'selected' : '' ?>>Sofia, Bulgaria (EET/EEST)</option>
                                         <option value="Europe/Moscow" <?= ($editOffer['cap_timezone'] ?? 'UTC') === 'Europe/Moscow' ? 'selected' : '' ?>>Moscow (MSK)</option>
                                     </optgroup>
                                     <optgroup label="Asia & Pacific">

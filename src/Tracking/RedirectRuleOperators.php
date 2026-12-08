@@ -11,12 +11,51 @@ namespace SimpleKuma\Tracking;
 final class RedirectRuleOperators
 {
     /**
-     * Empty token values are skipped except for operators that intentionally
-     * match "absent" params (not_equals / not_in_list).
+     * Operators that intentionally match absent / empty token values.
+     * Also includes equals so "equals ''" means is-empty (fbclid missing).
+     *
+     * @return list<string>
+     */
+    public static function emptyTokenOperators(): array
+    {
+        return [
+            'equals',
+            'not_equals',
+            'not_in_list',
+            'not_contains',
+            'is_empty',
+            'is_not_empty',
+        ];
+    }
+
+    /**
+     * Empty actual token values are evaluated for these operators
+     * (others short-circuit as non-match).
      */
     public static function evaluateEmptyToken(string $operator): bool
     {
-        return in_array($operator, ['not_equals', 'not_in_list'], true);
+        return in_array($operator, self::emptyTokenOperators(), true);
+    }
+
+    /**
+     * Save-time: match value may be blank for these operators.
+     *
+     * @return list<string>
+     */
+    public static function valueOptionalOperators(): array
+    {
+        return [
+            'equals',
+            'not_equals',
+            'not_in_list',
+            'is_empty',
+            'is_not_empty',
+        ];
+    }
+
+    public static function valueOptional(string $operator): bool
+    {
+        return in_array($operator, self::valueOptionalOperators(), true);
     }
 
     /**
@@ -32,6 +71,9 @@ final class RedirectRuleOperators
                 return $tokenValue !== $ruleValue;
             case 'contains':
                 return $ruleValue !== '' && strpos($tokenValue, $ruleValue) !== false;
+            case 'not_contains':
+                // Missing / empty token does not contain the needle.
+                return $ruleValue === '' || strpos($tokenValue, $ruleValue) === false;
             case 'starts_with':
                 return $ruleValue !== '' && strpos($tokenValue, $ruleValue) === 0;
             case 'ends_with':
@@ -40,6 +82,10 @@ final class RedirectRuleOperators
                 return in_array($tokenValue, self::parseList($ruleValue), true);
             case 'not_in_list':
                 return !in_array($tokenValue, self::parseList($ruleValue), true);
+            case 'is_empty':
+                return $tokenValue === '';
+            case 'is_not_empty':
+                return $tokenValue !== '';
             default:
                 return false;
         }

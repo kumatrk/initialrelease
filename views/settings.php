@@ -6089,6 +6089,7 @@ $settingsTabs = array_values(array_filter(
                                                 <option value="Europe/London" <?= $normalizedTimezone === 'Europe/London' ? 'selected' : '' ?>>London (GMT/BST)</option>
                                                 <option value="Europe/Paris" <?= $normalizedTimezone === 'Europe/Paris' ? 'selected' : '' ?>>Paris (CET)</option>
                                                 <option value="Europe/Berlin" <?= $normalizedTimezone === 'Europe/Berlin' ? 'selected' : '' ?>>Berlin (CET)</option>
+                                                <option value="Europe/Sofia" <?= $normalizedTimezone === 'Europe/Sofia' ? 'selected' : '' ?>>Sofia, Bulgaria (EET/EEST)</option>
                                                 <option value="Europe/Moscow" <?= $normalizedTimezone === 'Europe/Moscow' ? 'selected' : '' ?>>Moscow (MSK)</option>
                                             </optgroup>
                                             <optgroup label="Asia Pacific">

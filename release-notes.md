@@ -1,3 +1,22 @@
+# Simple Kuma Tracker Version 1.1.5.46
+
+## Changes in 1.1.5.46
+
+### Redirect rules: more operators + missing-param fix
+- New operators: **Doesn't Contain**, **Exists (is not empty)**, **Is Empty (missing)**
+- Empty / missing params (e.g. no `fbclid`) now match correctly for **Is Empty** and for **Equals** with a blank value — previously those rules were skipped
+- Same behavior on origin and Edge Worker (Sync + Deploy after Update Now if you use Edge)
+- Campaign editor, AND conditions, and create-wizard dropdowns updated
+
+### Settings: Sofia timezone
+- Added **Sofia, Bulgaria (Europe/Sofia)** to account timezone and offer schedule/cap timezone lists
+
+### Upgrade notes
+- **No migration.** Config / `.env` / storage preserved
+- Edge users: Sync campaigns then Deploy Worker so the new operators apply on Edge
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.45
 
 ## Changes in 1.1.5.45
