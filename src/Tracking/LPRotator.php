@@ -231,6 +231,8 @@ class LPRotator
             'Browser' => ['type' => 'builtin', 'column' => 'browser'],
             'Browser Version' => ['type' => 'builtin', 'column' => 'browser_version'],
             'IP Address' => ['type' => 'builtin', 'column' => 'ip'],
+            'ISP / Carrier' => ['type' => 'builtin', 'column' => 'isp'],
+            'Connection Type' => ['type' => 'builtin', 'column' => 'connection_type'],
         ];
         foreach ($builtInTokens as $displayName => $config) {
             $tokenMap[$displayName] = $config;
@@ -299,6 +301,23 @@ class LPRotator
                 $builtInValues['browser'] = $click['browser'] ?? '';
                 $builtInValues['browser_version'] = $click['browser_version'] ?? '';
                 $builtInValues['ip'] = $click['ip'] ?? '';
+                $builtInValues['isp'] = $click['isp'] ?? '';
+                $builtInValues['connection_type'] = $click['connection_type'] ?? '';
+                // Prefer request/TS connection macros when present (same as campaign-click path).
+                $enriched = ClickNetworkEnrichment::enrich(
+                    [
+                        'isp' => $builtInValues['isp'] !== '' ? $builtInValues['isp'] : null,
+                        'connection_type' => $builtInValues['connection_type'] !== '' ? $builtInValues['connection_type'] : null,
+                    ],
+                    is_string($builtInValues['ip']) && $builtInValues['ip'] !== '' ? $builtInValues['ip'] : null,
+                    $params
+                );
+                if (!empty($enriched['isp'])) {
+                    $builtInValues['isp'] = $enriched['isp'];
+                }
+                if (!empty($enriched['connection_type'])) {
+                    $builtInValues['connection_type'] = $enriched['connection_type'];
+                }
             }
         }
 

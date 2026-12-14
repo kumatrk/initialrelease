@@ -1167,7 +1167,9 @@
             '<div><label style="display:block;font-size:12px;font-weight:500;margin-bottom:4px;">Value to Match</label>' +
             '<input type="text" name="redirect_rule_value[]" value="' + escapeHtml(val) + '" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="Value (or list: a,b,c)"></div>' +
             '<div><label style="display:block;font-size:12px;font-weight:500;margin-bottom:4px;">Redirect URL</label>' +
-            '<input type="url" name="redirect_rule_url[]" value="' + escapeHtml(url) + '" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="https://example.com"></div>' +
+            '<input type="url" name="redirect_rule_url[]" class="redirect-rule-url-input" value="' + escapeHtml(url) + '" style="width:100%;padding:8px;border:2px solid #ddd;border-radius:4px;" placeholder="https://example.com">' +
+            buildWizardRedirectOfferPickerHtml() +
+            '</div>' +
             '</div>' +
             '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">' +
             '<div><label style="display:block;font-size:12px;font-weight:500;margin-bottom:4px;">Case Sensitive</label>' +
@@ -1183,6 +1185,29 @@
 
         container.appendChild(row);
         updateRedirectRuleNumbers();
+    };
+
+    function buildWizardRedirectOfferPickerHtml() {
+        const offers = Array.isArray(window.redirectRuleOffers) ? window.redirectRuleOffers : [];
+        if (!offers.length) {
+            return '';
+        }
+        let opts = '<option value="">Or pick an existing offer…</option>';
+        offers.forEach(function (off) {
+            if (!off || !off.url) return;
+            opts += '<option value="' + escapeHtml(off.url) + '">#' + (off.id || '') + ' — ' + escapeHtml(off.name || 'Offer') + '</option>';
+        });
+        return '<select class="redirect-rule-offer-picker" style="width:100%;margin-top:6px;padding:6px 8px;border:2px solid #ddd;border-radius:4px;font-size:12px;" aria-label="Fill redirect URL from an offer" onchange="applyWizardRedirectOfferPicker(this)">' + opts + '</select>';
+    }
+
+    window.applyWizardRedirectOfferPicker = function (selectEl) {
+        if (!selectEl) return;
+        const wrap = selectEl.closest('.redirect-rule-row') || selectEl.parentElement;
+        const urlInput = wrap ? wrap.querySelector('.redirect-rule-url-input, input[name="redirect_rule_url[]"]') : null;
+        if (!urlInput) return;
+        if (selectEl.value) {
+            urlInput.value = selectEl.value;
+        }
     };
 
     window.removeRedirectRule = function (btn) {

@@ -1,3 +1,37 @@
+# Simple Kuma Tracker Version 1.1.5.48
+
+## Changes in 1.1.5.48
+
+### Campaign Stats
+- Search box on the campaign dropdown (type a few characters to filter)
+- **Edit** button next to the campaign picker jumps to that campaign's editor
+- Edit follows the dropdown selection immediately (before Apply)
+
+### Campaign clone
+- Fixed blank-page / failed clone path: errors return to the campaign list with a clear message
+- Create failures are caught and shown instead of dying silently
+
+### Redirect rules
+- New built-in tokens: **ISP / Carrier** and **Connection Type** (Cellular / Broadband / Corporate / Unknown; Wi-Fi stores as Broadband)
+- Redirect URL can be filled from an existing offer (picker under the URL field)
+- Clearer guidance for multi-country rules: use **In List** with ISO codes (e.g. `BG, ES, PT`); OR = separate rules (first match wins)
+- Origin + Edge Worker token map updated for ISP / Connection Type (Edge uses TS macros when ASN is unavailable)
+
+### Honeycomb: addon jobs + binary download / multipart (Kuma Cloner support)
+- Migration **`117_honeycomb_addon_jobs.sql`** — on-demand addon job queue
+- `HoneycombKernel::addJobHandler()` + worker ticked from Honeycomb cron and HTTP poll
+- `honeycomb-addon.php` can stream zip downloads (`_download`) and accept multipart `_files`
+- Settings panels: `handlePost($post, $files = [])` (fixes fatal when older installed addons used the previous signature)
+- Local Honeycomb utility **Kuma Cloner** under `honeycomb-addons/addons/kuma-cloner` (catalog publish later)
+
+### Upgrade notes
+- **Migration 117** runs on Update Now when pending
+- Config / `.env` / storage preserved
+- Edge users: Sync campaigns then Deploy Worker after Update Now so ISP / Connection Type rules apply on Edge
+- If an installed Honeycomb addon still fatals on `handlePost`, re-import/update that addon from the catalog (or reinstall) so its settings panel matches `handlePost($post, $files = [])`
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.47
 
 ## Changes in 1.1.5.47

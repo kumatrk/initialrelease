@@ -96,6 +96,17 @@
     display: none !important;
 }
 
+.stats-v2-campaign-search {
+    width: 100%;
+    margin-bottom: 8px;
+    padding: 7px 10px;
+    border: 1px solid var(--stats-v2-border-strong);
+    border-radius: 6px;
+    font-size: 13px;
+    background: var(--stats-v2-surface);
+    color: var(--stats-v2-text);
+}
+
 .stats-v2-campaign-single-row {
     display: flex;
     gap: 8px;
@@ -110,6 +121,11 @@
 .stats-v2-campaign-single-row .btn {
     flex: 0 0 auto;
     white-space: nowrap;
+}
+
+.stats-v2-campaign-single-row a.btn.hidden,
+#stats-v2-edit-campaign.hidden {
+    display: none !important;
 }
 
 .stats-v2-campaign-multi-bar {

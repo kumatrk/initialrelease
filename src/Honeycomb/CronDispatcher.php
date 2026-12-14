@@ -29,14 +29,10 @@ final class CronDispatcher
         $messages = [];
         $ok = 0;
         $failed = 0;
-
-        if ($jobs === []) {
-            $messages[] = 'No Honeycomb cost-sync jobs registered (no addons with cost_sync enabled).';
-            $this->logger->logDetail('Honeycomb cron: no jobs', []);
-            return ['jobs' => 0, 'ok' => 0, 'failed' => 0, 'messages' => $messages];
-        }
+        $jobCount = 0;
 
         foreach ($jobs as $job) {
+            $jobCount++;
             try {
                 $result = $job->run();
                 $line = $job->slug() . ': ' . ($result['message'] ?? ($result['ok'] ? 'ok' : 'failed'));
@@ -57,8 +53,38 @@ final class CronDispatcher
             }
         }
 
+        if ($jobs === []) {
+            $messages[] = 'No Honeycomb cost-sync jobs registered (no addons with cost_sync enabled).';
+        }
+
+        // Advance on-demand addon jobs (export/import, etc.)
+        try {
+            $store = new AddonJobStore($kernel->db());
+            if ($store->tableReady() && $kernel->jobHandlers() !== []) {
+                $worker = new AddonJobWorker($kernel, $store);
+                $tick = $worker->tick(25.0, 5);
+                $jobCount += (int) $tick['ticked'];
+                $ok += (int) $tick['completed'];
+                $failed += (int) $tick['failed'];
+                foreach ($tick['messages'] as $line) {
+                    $messages[] = 'addon_job: ' . $line;
+                }
+                $this->logger->logDetail('Honeycomb addon job worker', $tick);
+            }
+        } catch (Throwable $e) {
+            $failed++;
+            $messages[] = 'addon_job_worker: ' . $e->getMessage();
+            $this->logger->logDetail('Honeycomb addon job worker exception', [
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        if ($jobCount === 0 && $messages === []) {
+            $this->logger->logDetail('Honeycomb cron: no jobs', []);
+        }
+
         return [
-            'jobs' => count($jobs),
+            'jobs' => $jobCount,
             'ok' => $ok,
             'failed' => $failed,
             'messages' => $messages,

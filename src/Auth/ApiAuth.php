@@ -11,6 +11,14 @@ class ApiAuth
 {
     public static function requirePermission(Auth $auth, string $permission): void
     {
+        self::requireAnyPermission($auth, [$permission]);
+    }
+
+    /**
+     * @param list<string> $permissions
+     */
+    public static function requireAnyPermission(Auth $auth, array $permissions): void
+    {
         if (!$auth->isAuthenticated()) {
             self::deny(401, 'Unauthorized - Authentication required');
         }
@@ -21,7 +29,7 @@ class ApiAuth
         }
 
         if (
-            !$perm->hasPermission($permission)
+            !$perm->hasAnyPermission($permissions)
             && !SingleAdminMode::isEnabled()
             && !(
                 self::allowsLegacyNoRolesFallback()

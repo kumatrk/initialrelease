@@ -4,11 +4,14 @@ $__viewFile = __FILE__;
 require __DIR__ . '/_deny_direct.php';
 
 use SimpleKuma\Auth\Csrf;
+use SimpleKuma\Auth\Permission;
 use SimpleKuma\Entity\Campaign;
 use SimpleKuma\Utils\Formatter;
 
 $campaignEntity = new Campaign($GLOBALS['db']);
 $allCampaigns = $campaignEntity->getAll();
+$permission = $GLOBALS['permission'] ?? null;
+$canEditCampaign = !$permission || $permission->hasPermission(Permission::PERM_CAMPAIGN_EDIT);
 
 $userTimezone = $GLOBALS['userTimezone'] ?? 'UTC';
 $userCurrency = $GLOBALS['userCurrency'] ?? 'USD';
@@ -90,18 +93,42 @@ $statsJsVer = file_exists($statsJsPath) ? (string)filemtime($statsJsPath) : '1';
                 ?>
                 <div class="stats-v2-campaign-scope" id="stats-v2-campaign-scope">
                     <div class="stats-v2-campaign-single<?= $isMultiCampaign ? ' hidden' : '' ?>" id="stats-v2-campaign-single-wrap">
+                        <input type="search"
+                               id="stats-v2-campaign-search"
+                               class="stats-v2-campaign-search"
+                               placeholder="Search campaigns (type 2–3 characters)…"
+                               autocomplete="off"
+                               aria-label="Search campaigns">
                         <div class="stats-v2-campaign-single-row">
                             <select id="stats-v2-campaign" aria-label="Campaign">
                                 <?php foreach ($allCampaigns as $camp):
                                     $cid = (int) $camp['id'];
+                                    $cname = (string)($camp['name'] ?? '');
                                     ?>
                                     <option value="<?= $cid ?>"
                                             data-flow-type="<?= htmlspecialchars((string)($camp['flow_type'] ?? ''), ENT_QUOTES) ?>"
+                                            data-search="<?= htmlspecialchars(strtolower('#' . $cid . ' ' . $cname), ENT_QUOTES) ?>"
                                             <?= $primaryCampaignId === $cid ? 'selected' : '' ?>>
-                                        #<?= $cid ?> - <?= htmlspecialchars($camp['name']) ?>
+                                        #<?= $cid ?> - <?= htmlspecialchars($cname) ?>
                                     </option>
                                 <?php endforeach; ?>
                             </select>
+                            <?php if ($canEditCampaign && $primaryCampaignId > 0): ?>
+                            <a href="?page=campaign-list&amp;action=edit&amp;id=<?= (int)$primaryCampaignId ?>"
+                               class="btn btn-sm btn-outline"
+                               id="stats-v2-edit-campaign"
+                               title="Edit this campaign">
+                                Edit
+                            </a>
+                            <?php elseif ($canEditCampaign): ?>
+                            <a href="#"
+                               class="btn btn-sm btn-outline hidden"
+                               id="stats-v2-edit-campaign"
+                               title="Edit this campaign"
+                               hidden>
+                                Edit
+                            </a>
+                            <?php endif; ?>
                             <button type="button" class="btn btn-sm btn-outline" id="stats-v2-combine-open" title="Combine multiple campaigns">
                                 Combine…
                             </button>

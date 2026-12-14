@@ -344,6 +344,9 @@ function resolveRuleValue(campaign, params, enrichment, rule) {
     'Browser': enrichment.browser,
     'Browser Version': enrichment.browser_version,
     'IP Address': enrichment.ip,
+    // Edge has no ASN DB; prefer TS macros when present, else empty (origin evaluates fully).
+    'ISP / Carrier': enrichment.isp || params.isp || params.ISP || '',
+    'Connection Type': enrichment.connection_type || params.connection_type || params.conn || params.connection || '',
   };
   if (Object.prototype.hasOwnProperty.call(builtins, tokenName)) {
     return builtins[tokenName];

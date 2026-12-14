@@ -29,6 +29,9 @@ final class HoneycombKernel
     /** @var array<string, AddonHttpHandler> keyed by addon slug */
     private array $httpHandlers = [];
 
+    /** @var list<AddonJobHandler> */
+    private array $jobHandlers = [];
+
     /** @var list<array{slug: string, file: string, type: string}> */
     private array $frontendAssets = [];
 
@@ -75,6 +78,14 @@ final class HoneycombKernel
         $this->httpHandlers[$slug] = $handler;
     }
 
+    public function addJobHandler(AddonJobHandler $handler): void
+    {
+        if ($handler->addonSlug() === '') {
+            return;
+        }
+        $this->jobHandlers[] = $handler;
+    }
+
     /**
      * Register a file under honeycomb/addons/{slug}/assets/ for the campaign editor.
      * $file is relative to the addon's assets/ directory (e.g. campaign-tiktok.js).
@@ -109,6 +120,14 @@ final class HoneycombKernel
     public function httpHandlers(): array
     {
         return $this->httpHandlers;
+    }
+
+    /**
+     * @return list<AddonJobHandler>
+     */
+    public function jobHandlers(): array
+    {
+        return $this->jobHandlers;
     }
 
     /**

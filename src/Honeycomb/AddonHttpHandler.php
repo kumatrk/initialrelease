@@ -18,9 +18,11 @@ interface AddonHttpHandler
      * Handle one action. Return a JSON-serializable payload.
      * Throw or return ['success'=>false,'error'=>…] on failure.
      * Optional key `_http_status` (int) overrides the response status code.
+     * Optional download: `['_download'=>true,'path'=>…,'filename'=>…,'content_type'=>…]`
+     * streams a file under storage/, geoip/, or honeycomb/ instead of JSON.
      *
      * @param array<string, mixed> $query
-     * @param array<string, mixed> $body  Decoded JSON body for POST (else empty)
+     * @param array<string, mixed> $body  Decoded JSON body for POST (else empty); may include `_files`
      * @return array<string, mixed>
      */
     public function handle(string $action, array $query, array $body): array;

@@ -22,7 +22,8 @@ interface SettingsPanelProvider
      * Handle a POST when action matches this panel. Return null if not handled.
      *
      * @param array<string, mixed> $post
+     * @param array<string, mixed> $files  $_FILES (multipart uploads); empty when not multipart
      * @return array{ok: bool, message: string}|null
      */
-    public function handlePost(array $post): ?array;
+    public function handlePost(array $post, array $files = []): ?array;
 }

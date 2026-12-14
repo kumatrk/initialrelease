@@ -44,12 +44,14 @@ $assetsBase = defined('ASSETS_BASE_URL') ? ASSETS_BASE_URL : '';
     <div class="campaign-optional-details__body">
         <p class="campaign-optional-details__hint">
             Rules use custom tokens from above and tokens from your selected traffic source. No need to save first.
+            Multiple countries: use <strong>In List</strong> with ISO codes (e.g. <code>BG, ES, PT</code>).
+            OR = separate rules (first match wins). Connection Type: Cellular / Broadband / Corporate / Unknown.
         </p>
         <div id="redirect_rules_container"></div>
         <button type="button" class="btn btn-outline" onclick="addRedirectRule()" style="margin-top: 8px;">+ Add Redirect Rule</button>
         <p class="campaign-form-hint" style="margin-top: 8px;">
             Rules are evaluated top to bottom (first match wins). Use ↑ ↓ to reorder.
-            For In List / Not In List, separate values with commas or new lines.
+            For In List / Not In List, separate values with commas or new lines (country codes like <code>US, GB, DE</code>).
         </p>
     </div>
 </details>
@@ -88,6 +90,13 @@ window.redirectRuleTokens = {
     builtIn: <?= json_encode($builtInTokensForRules) ?>,
     trafficSource: <?= json_encode($trafficSourceTokensForRules) ?>
 };
+window.redirectRuleOffers = <?= json_encode(array_map(static function ($off) {
+    return [
+        'id' => (int)($off['id'] ?? 0),
+        'name' => (string)($off['name'] ?? ''),
+        'url' => (string)($off['url'] ?? ''),
+    ];
+}, $offers ?? []), JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 window.trafficSourceTokensById = <?= json_encode($trafficSourceTokensById) ?>;
 window.wizardRedirectRulesFromPost = <?= json_encode($wizardRedirectRulesFromPost) ?>;
 </script>

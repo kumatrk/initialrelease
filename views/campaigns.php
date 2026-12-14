@@ -59,6 +59,8 @@ $success = '';
 
 // Handle clone action (POST + CSRF + create permission only — no GET clone)
 if ($action === 'clone' && $id && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    // Always return to the list view after a failed clone (success redirects).
+    // Leaving $action as 'clone' renders a blank page (no list/add/edit branch).
     if (!Csrf::validate()) {
         $errors['general'] = Csrf::invalidRequestMessage();
         $action = 'list';
@@ -66,110 +68,85 @@ if ($action === 'clone' && $id && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors['general'] = 'You do not have permission to clone campaigns';
         $action = 'list';
     } else {
-    // Clone campaign
-    $originalCampaign = $campaign->getById($id);
-    if ($originalCampaign) {
-        // Ensure rotation_json is properly preserved
-        // getById already decodes it, so we have an array
-        $rotation = $originalCampaign['rotation_json'] ?? [];
-        
-        // Ensure rotation is properly structured based on flow type
-        if (!is_array($rotation)) {
-    $rotation = [];
-        }
-        
-        // Debug: Log rotation structure BEFORE clone
-        error_log('=== CLONING CAMPAIGN ===');
-        error_log('Original Campaign ID: ' . $id);
-        error_log('Flow Type: ' . ($originalCampaign['flow_type'] ?? 'unknown'));
-        error_log('Rotation Type: ' . gettype($rotation));
-        error_log('Rotation Is Empty: ' . (empty($rotation) ? 'YES' : 'NO'));
-        error_log('Rotation JSON: ' . json_encode($rotation, JSON_PRETTY_PRINT));
-        error_log('Rotation Array: ' . print_r($rotation, true));
-        
-        $cloneData = [
-            'name' => $originalCampaign['name'] . ' (Copy)',
-            'campaign_group_id' => $originalCampaign['campaign_group_id'],
-            'traffic_source_id' => $originalCampaign['traffic_source_id'],
-            'flow_type' => $originalCampaign['flow_type'],
-            'rotation' => $rotation, // This should preserve the full structure
-            'tracking_domain_id' => $originalCampaign['tracking_domain_id'],
-            'referrer_mode' => $originalCampaign['referrer_mode'] ?? $originalCampaign['cloaking_mode'] ?? '',
-            'redirectless_tracking' => !empty($originalCampaign['redirectless_tracking']),
-            'edge_enabled' => !empty($originalCampaign['edge_enabled']),
-            'pass_through' => $originalCampaign['pass_through_json'] ?? [],
-            'facebook_capi_integration_id' => $originalCampaign['facebook_capi_integration_id'],
-            'facebook_marketing_integration_id' => $originalCampaign['facebook_marketing_integration_id'] ?? null,
-            'facebook_marketing_ad_account_id' => $originalCampaign['facebook_marketing_ad_account_id'] ?? null,
-            'facebook_marketing_campaign_id' => $originalCampaign['facebook_marketing_campaign_id'] ?? null,
-            'google_ads_integration_id' => $originalCampaign['google_ads_integration_id'],
-            'status' => 'paused', // Clone as paused by default
-            'default_cpc' => $originalCampaign['default_cpc'],
-            'cost_model' => (($originalCampaign['cost_model'] ?? 'cpc') === 'cpm') ? 'cpm' : 'cpc',
-            'min_postback_payout' => $originalCampaign['min_postback_payout'] ?? null,
-            'allow_multiple_conversions' => !empty($originalCampaign['allow_multiple_conversions']),
-            'meta_capi_use_event_source_alias' => !empty($originalCampaign['meta_capi_use_event_source_alias']),
-            'meta_capi_event_source_url' => $originalCampaign['meta_capi_event_source_url'] ?? '',
-            'fallback_offer_id' => $originalCampaign['fallback_offer_id'] ?? null,
-            'inactive_redirect_mode' => $originalCampaign['inactive_redirect_mode'] ?? 'off',
-            'inactive_redirect_campaign_id' => $originalCampaign['inactive_redirect_campaign_id'] ?? null,
-            'inactive_redirect_url' => $originalCampaign['inactive_redirect_url'] ?? null,
-            'bot_route_mode' => $originalCampaign['bot_route_mode'] ?? 'allow',
-            'bot_route_url' => $originalCampaign['bot_route_url'] ?? null,
-            'guard_mode' => $originalCampaign['guard_mode'] ?? 'off',
-            'guard_backup_domain_id' => $originalCampaign['guard_backup_domain_id'] ?? null,
-            'guard_backup_lp_id' => $originalCampaign['guard_backup_lp_id'] ?? null,
-            'guard_last_resort_url' => $originalCampaign['guard_last_resort_url'] ?? null,
-            'custom_tokens' => $originalCampaign['custom_tokens_json'] ?? [],
-            'redirect_rules' => $originalCampaign['redirect_rules_json'] ?? []
-        ];
-        $cloneData = array_merge(
-            $cloneData,
-            \SimpleKuma\Campaign\InactiveRedirectParser::fromInput($cloneData)
-        );
-        
-        // Debug: Log what we're about to save
-        error_log('=== CLONE DATA ===');
-        error_log('Clone Data Rotation Type: ' . gettype($cloneData['rotation']));
-        error_log('Clone Data Rotation Is Empty: ' . (empty($cloneData['rotation']) ? 'YES' : 'NO'));
-        error_log('Clone Data Rotation JSON: ' . json_encode($cloneData['rotation'], JSON_PRETTY_PRINT));
-        error_log('Clone Data Rotation Array: ' . print_r($cloneData['rotation'], true));
-        
-        // Validate the cloned data
-        $validationErrors = $campaign->validate($cloneData);
-        
-        if (!empty($validationErrors)) {
-            error_log('=== CLONE VALIDATION ERRORS ===');
-            error_log(print_r($validationErrors, true));
-            // If validation fails, show errors but don't create
-            foreach ($validationErrors as $field => $error) {
-                $errors[$field] = $error;
+        $originalCampaign = $campaign->getById($id);
+        if ($originalCampaign) {
+            $rotation = $originalCampaign['rotation_json'] ?? [];
+            if (!is_array($rotation)) {
+                $rotation = [];
+            }
+
+            $cloneData = [
+                'name' => $originalCampaign['name'] . ' (Copy)',
+                'campaign_group_id' => $originalCampaign['campaign_group_id'],
+                'traffic_source_id' => $originalCampaign['traffic_source_id'],
+                'flow_type' => $originalCampaign['flow_type'],
+                'rotation' => $rotation,
+                'tracking_domain_id' => $originalCampaign['tracking_domain_id'],
+                'referrer_mode' => $originalCampaign['referrer_mode'] ?? $originalCampaign['cloaking_mode'] ?? '',
+                'redirectless_tracking' => !empty($originalCampaign['redirectless_tracking']),
+                'edge_enabled' => !empty($originalCampaign['edge_enabled']),
+                'pass_through' => $originalCampaign['pass_through_json'] ?? [],
+                'facebook_capi_integration_id' => $originalCampaign['facebook_capi_integration_id'],
+                'facebook_marketing_integration_id' => $originalCampaign['facebook_marketing_integration_id'] ?? null,
+                'facebook_marketing_ad_account_id' => $originalCampaign['facebook_marketing_ad_account_id'] ?? null,
+                'facebook_marketing_campaign_id' => $originalCampaign['facebook_marketing_campaign_id'] ?? null,
+                'google_ads_integration_id' => $originalCampaign['google_ads_integration_id'],
+                'status' => 'paused',
+                'default_cpc' => $originalCampaign['default_cpc'],
+                'cost_model' => (($originalCampaign['cost_model'] ?? 'cpc') === 'cpm') ? 'cpm' : 'cpc',
+                'min_postback_payout' => $originalCampaign['min_postback_payout'] ?? null,
+                'allow_multiple_conversions' => !empty($originalCampaign['allow_multiple_conversions']),
+                'meta_capi_use_event_source_alias' => !empty($originalCampaign['meta_capi_use_event_source_alias']),
+                'meta_capi_event_source_url' => $originalCampaign['meta_capi_event_source_url'] ?? '',
+                'fallback_offer_id' => $originalCampaign['fallback_offer_id'] ?? null,
+                'inactive_redirect_mode' => $originalCampaign['inactive_redirect_mode'] ?? 'off',
+                'inactive_redirect_campaign_id' => $originalCampaign['inactive_redirect_campaign_id'] ?? null,
+                'inactive_redirect_url' => $originalCampaign['inactive_redirect_url'] ?? null,
+                'bot_route_mode' => $originalCampaign['bot_route_mode'] ?? 'allow',
+                'bot_route_url' => $originalCampaign['bot_route_url'] ?? null,
+                'guard_mode' => $originalCampaign['guard_mode'] ?? 'off',
+                'guard_backup_domain_id' => $originalCampaign['guard_backup_domain_id'] ?? null,
+                'guard_backup_lp_id' => $originalCampaign['guard_backup_lp_id'] ?? null,
+                'guard_last_resort_url' => $originalCampaign['guard_last_resort_url'] ?? null,
+                'custom_tokens' => $originalCampaign['custom_tokens_json'] ?? [],
+                'redirect_rules' => $originalCampaign['redirect_rules_json'] ?? []
+            ];
+            $cloneData = array_merge(
+                $cloneData,
+                \SimpleKuma\Campaign\InactiveRedirectParser::fromInput($cloneData)
+            );
+
+            $validationErrors = $campaign->validate($cloneData);
+            if (!empty($validationErrors)) {
+                foreach ($validationErrors as $field => $error) {
+                    $errors[$field] = $error;
+                }
+                if (empty($errors['general'])) {
+                    $errors['general'] = 'Could not clone campaign — fix the validation errors above and try again.';
+                }
+            } else {
+                try {
+                    $newId = $campaign->create($cloneData);
+                    if ($newId > 0) {
+                        $originalPostbacks = $customPostback->getForCampaign($id);
+                        $originalPostbackIds = array_column($originalPostbacks, 'id');
+                        if (!empty($originalPostbackIds)) {
+                            $customPostback->setForCampaign($newId, $originalPostbackIds);
+                        }
+                        header('Location: ?page=campaigns&success=cloned');
+                        exit;
+                    }
+                    $errors['general'] = 'Failed to clone campaign';
+                } catch (\Throwable $e) {
+                    error_log('Campaign clone failed for id ' . $id . ': ' . $e->getMessage());
+                    $errors['general'] = 'Failed to clone campaign: ' . $e->getMessage();
+                }
             }
         } else {
-            // Validation passed, create the clone
-            error_log('Validation passed, creating clone...');
-            $newId = $campaign->create($cloneData);
-            if ($newId > 0) {
-                // Copy custom postback selections
-                $originalPostbacks = $customPostback->getForCampaign($id);
-                $originalPostbackIds = array_column($originalPostbacks, 'id');
-                if (!empty($originalPostbackIds)) {
-                    $customPostback->setForCampaign($newId, $originalPostbackIds);
-                }
-                
-                error_log('Clone created successfully with ID: ' . $newId);
-                // Redirect to prevent form re-submission
-                header('Location: ?page=campaigns&success=cloned');
-                exit;
-            } else {
-                error_log('Failed to create clone');
-                $errors['general'] = 'Failed to clone campaign';
-            }
+            $errors['general'] = 'Campaign not found';
         }
-    } else {
-        $errors['general'] = 'Campaign not found';
+        $action = 'list';
     }
-    } // end clone CSRF/permission else
 }
 
 // Handle success message from redirect
@@ -2774,7 +2751,10 @@ if ($editCampaign && isset($editCampaign['id'])) {
                     </summary>
                     <div class="campaign-optional-details__body">
                         <p class="campaign-optional-details__hint">
-                            Create rules to redirect traffic based on custom token values. Rules are checked in order - first matching rule triggers redirect.
+                            Create rules to redirect traffic based on token values. Rules are checked in order — first matching rule triggers redirect.
+                            Multiple countries: use operator <strong>In List</strong> with ISO codes (e.g. <code>BG, ES, PT</code>), not full country names.
+                            OR logic: add separate rules (first match wins). Conditions inside one rule are AND.
+                            Connection Type values: <code>Cellular</code>, <code>Broadband</code>, <code>Corporate</code>, <code>Unknown</code> (Wi‑Fi is stored as Broadband).
                         </p>
                         
                         <div id="redirect_rules_container">
@@ -2807,6 +2787,8 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                 ['name' => 'Browser', 'parameter' => 'browser', 'source' => 'Built-in'],
                                 ['name' => 'Browser Version', 'parameter' => 'browser_version', 'source' => 'Built-in'],
                                 ['name' => 'IP Address', 'parameter' => 'ip', 'source' => 'Built-in'],
+                                ['name' => 'ISP / Carrier', 'parameter' => 'isp', 'source' => 'Built-in'],
+                                ['name' => 'Connection Type', 'parameter' => 'connection_type', 'source' => 'Built-in'],
                             ];
                             
                             // 3. Traffic source tokens
@@ -3001,10 +2983,24 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                     </div>
                                     <div>
                                         <label style="display: block; font-size: 12px; font-weight: 500; margin-bottom: 4px;">Redirect URL</label>
-                                        <input type="url" name="redirect_rule_url[]" 
+                                        <input type="url" name="redirect_rule_url[]"
+                                               class="redirect-rule-url-input"
                                                value="<?= htmlspecialchars($rule['redirect_url'] ?? '', ENT_QUOTES, 'UTF-8') ?>"
                                                style="width: 100%; padding: 8px; border: 2px solid #ddd; border-radius: 4px;"
                                                placeholder="https://example.com">
+                                        <?php if (!empty($offers)): ?>
+                                        <select class="redirect-rule-offer-picker"
+                                                style="width: 100%; margin-top: 6px; padding: 6px 8px; border: 2px solid #ddd; border-radius: 4px; font-size: 12px;"
+                                                aria-label="Fill redirect URL from an offer"
+                                                onchange="applyRedirectRuleOfferPicker(this)">
+                                            <option value="">Or pick an existing offer…</option>
+                                            <?php foreach ($offers as $off): ?>
+                                            <option value="<?= htmlspecialchars((string)($off['url'] ?? ''), ENT_QUOTES, 'UTF-8') ?>">
+                                                #<?= (int)$off['id'] ?> — <?= htmlspecialchars((string)($off['name'] ?? 'Offer')) ?>
+                                            </option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                        <?php endif; ?>
                                     </div>
                                 </div>
                                 <div class="redirect-rule-extra-conditions" data-extra-conditions style="margin: 0 0 12px;">
@@ -3100,7 +3096,8 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         </button>
                         <div style="font-size: 12px; color: #666; margin-top: 8px;">
                             Rules are evaluated top to bottom (first match wins). Use ↑ ↓ to reorder.
-                            For <strong>In List</strong> / <strong>Not In List</strong>, put multiple values in one field separated by commas or new lines.
+                            For <strong>In List</strong> / <strong>Not In List</strong>, put multiple values in one field separated by commas or new lines
+                            (country codes like <code>US, GB, DE</code>).
                         </div>
                     </div>
                 </details>
@@ -3113,6 +3110,13 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         builtIn: <?= json_encode($builtInTokensForRules ?? []) ?>,
                         trafficSource: <?= json_encode($trafficSourceTokensForRules ?? []) ?>
                     };
+                    window.redirectRuleOffers = <?= json_encode(array_map(static function ($off) {
+                        return [
+                            'id' => (int)($off['id'] ?? 0),
+                            'name' => (string)($off['name'] ?? ''),
+                            'url' => (string)($off['url'] ?? ''),
+                        ];
+                    }, $offers ?? []), JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
                 </script>
 
                 <!-- Custom Campaign Tokens (Accordion) -->
@@ -6238,9 +6242,11 @@ if (!empty(\$_GET['click_id'])) {
                     </div>
                     <div>
                         <label style="display: block; font-size: 12px; font-weight: 500; margin-bottom: 4px;">Redirect URL</label>
-                        <input type="url" name="redirect_rule_url[]" 
+                        <input type="url" name="redirect_rule_url[]"
+                               class="redirect-rule-url-input"
                                style="width: 100%; padding: 8px; border: 2px solid #ddd; border-radius: 4px;"
                                placeholder="https://example.com">
+                        ${buildRedirectRuleOfferPickerHtml()}
                     </div>
                 </div>
                 <div class="redirect-rule-extra-conditions" data-extra-conditions style="margin: 0 0 12px;"></div>
@@ -6276,6 +6282,31 @@ if (!empty(\$_GET['click_id'])) {
             `;
             container.appendChild(newRow);
             updateRuleNumbers();
+        }
+
+        function buildRedirectRuleOfferPickerHtml() {
+            const offers = Array.isArray(window.redirectRuleOffers) ? window.redirectRuleOffers : [];
+            if (!offers.length) {
+                return '';
+            }
+            let opts = '<option value="">Or pick an existing offer…</option>';
+            offers.forEach((off) => {
+                if (!off || !off.url) return;
+                const label = `#${off.id || ''} — ${escapeHtml(off.name || 'Offer')}`;
+                opts += `<option value="${escapeHtml(off.url)}">${label}</option>`;
+            });
+            return `<select class="redirect-rule-offer-picker" style="width:100%;margin-top:6px;padding:6px 8px;border:2px solid #ddd;border-radius:4px;font-size:12px;" aria-label="Fill redirect URL from an offer" onchange="applyRedirectRuleOfferPicker(this)">${opts}</select>`;
+        }
+
+        function applyRedirectRuleOfferPicker(selectEl) {
+            if (!selectEl) return;
+            const wrap = selectEl.closest('.redirect-rule-row') || selectEl.parentElement;
+            const urlInput = wrap ? wrap.querySelector('.redirect-rule-url-input, input[name="redirect_rule_url[]"]') : null;
+            if (!urlInput) return;
+            const url = selectEl.value || '';
+            if (url) {
+                urlInput.value = url;
+            }
         }
 
         function addRedirectRuleCondition(button) {

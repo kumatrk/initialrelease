@@ -79,6 +79,8 @@ $builtInTokensForRules = [
     ['name' => 'Device', 'parameter' => 'device', 'source' => 'Built-in'],
     ['name' => 'Operating System', 'parameter' => 'os', 'source' => 'Built-in'],
     ['name' => 'Browser', 'parameter' => 'browser', 'source' => 'Built-in'],
+    ['name' => 'ISP / Carrier', 'parameter' => 'isp', 'source' => 'Built-in'],
+    ['name' => 'Connection Type', 'parameter' => 'connection_type', 'source' => 'Built-in'],
 ];
 
 $trafficSourceTokensForRules = [];

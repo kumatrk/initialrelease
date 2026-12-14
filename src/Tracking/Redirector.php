@@ -1194,6 +1194,8 @@ class Redirector
             'Browser' => ['type' => 'builtin', 'column' => 'browser'],
             'Browser Version' => ['type' => 'builtin', 'column' => 'browser_version'],
             'IP Address' => ['type' => 'builtin', 'column' => 'ip'],
+            'ISP / Carrier' => ['type' => 'builtin', 'column' => 'isp'],
+            'Connection Type' => ['type' => 'builtin', 'column' => 'connection_type'],
         ];
         foreach ($builtInTokens as $displayName => $config) {
             $tokenMap[$displayName] = $config;
@@ -1272,9 +1274,17 @@ class Redirector
 
             // Get geo data (cached for storeClick on the same request)
             $geoData = $this->lookupGeoForRequest($ip);
+            $geoData = ClickNetworkEnrichment::enrich(
+                $geoData,
+                $ip,
+                $params,
+                isset($_SERVER['HTTP_ACCEPT_LANGUAGE']) ? (string) $_SERVER['HTTP_ACCEPT_LANGUAGE'] : null
+            );
             $builtInValues['country'] = $geoData['country'] ?? '';
             $builtInValues['region'] = $geoData['region'] ?? '';
             $builtInValues['city'] = $geoData['city'] ?? '';
+            $builtInValues['isp'] = $geoData['isp'] ?? '';
+            $builtInValues['connection_type'] = $geoData['connection_type'] ?? '';
         }
 
         // Get device data (cached for storeClick on the same request)

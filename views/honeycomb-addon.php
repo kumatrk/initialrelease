@@ -55,7 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif ($panel === null) {
         $errors['general'] = 'This addon has no options panel, or it is not enabled.';
     } else {
-        $handled = $panel->handlePost($_POST);
+        $handled = $panel->handlePost($_POST, $_FILES);
         if ($handled === null) {
             $errors['general'] = 'Unknown settings action.';
         } elseif (!empty($handled['ok'])) {

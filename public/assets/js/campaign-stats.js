@@ -1042,6 +1042,7 @@
         if (singleWrap) singleWrap.classList.toggle('hidden', multi);
         if (multiWrap) multiWrap.classList.toggle('hidden', !multi);
         updateMultiCampaignLabel();
+        syncEditCampaignButton();
 
         const savedWrap = document.getElementById('stats-v2-saved-views-wrap');
         if (multi) {
@@ -1063,6 +1064,51 @@
             savedWrap.classList.remove('hidden');
         }
         syncFunnelTabVisibility();
+    }
+
+    function syncEditCampaignButton() {
+        const editBtn = document.getElementById('stats-v2-edit-campaign');
+        if (!editBtn) return;
+        const multi = isMultiCampaign();
+        // Prefer the dropdown's current value so Edit tracks the selected campaign
+        // immediately, even before Apply refreshes stats / state.campaignId.
+        const sel = document.getElementById('stats-v2-campaign');
+        const selectedId = sel ? (parseInt(sel.value, 10) || 0) : 0;
+        const id = !multi && selectedId > 0
+            ? selectedId
+            : (state.campaignId > 0 ? state.campaignId : 0);
+        if (multi || !id) {
+            editBtn.classList.add('hidden');
+            editBtn.hidden = true;
+            editBtn.setAttribute('aria-hidden', 'true');
+            return;
+        }
+        editBtn.href = '?page=campaign-list&action=edit&id=' + encodeURIComponent(String(id));
+        editBtn.classList.remove('hidden');
+        editBtn.hidden = false;
+        editBtn.removeAttribute('aria-hidden');
+    }
+
+    function filterCampaignSelect(query) {
+        const sel = document.getElementById('stats-v2-campaign');
+        if (!sel) return;
+        const q = (query || '').trim().toLowerCase();
+        const selectedValue = sel.value;
+        let selectedStillVisible = false;
+        Array.from(sel.options).forEach((opt) => {
+            const hay = (opt.getAttribute('data-search') || opt.textContent || '').toLowerCase();
+            const match = !q || q.length < 2 || hay.includes(q) || String(opt.value).includes(q);
+            opt.hidden = !match;
+            // Keep the currently selected campaign visible even if it does not match,
+            // so changing filter text cannot silently clear the selection.
+            if (opt.value === selectedValue) {
+                opt.hidden = false;
+                selectedStillVisible = true;
+            }
+        });
+        if (!selectedStillVisible && sel.options.length) {
+            // no-op: selection already kept visible above
+        }
     }
 
     function readFiltersFromDom() {
@@ -4593,6 +4639,12 @@
     document.getElementById('stats-v2-combine-search')?.addEventListener('input', (e) => {
         filterCombineList(e.target.value || '');
     });
+    document.getElementById('stats-v2-campaign-search')?.addEventListener('input', (e) => {
+        filterCampaignSelect(e.target.value || '');
+    });
+    document.getElementById('stats-v2-campaign')?.addEventListener('change', () => {
+        syncEditCampaignButton();
+    });
     document.addEventListener('click', (e) => {
         const panel = document.getElementById('stats-v2-combine-panel');
         const scope = document.getElementById('stats-v2-campaign-scope');
@@ -4604,6 +4656,7 @@
 
     syncFunnelTabVisibility();
     applyMultiCampaignUi();
+    syncEditCampaignButton();
     setTab(state.tab);
     bindSortHeaders();
 
