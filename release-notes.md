@@ -1,3 +1,19 @@
+# Simple Kuma Tracker Version 1.1.5.51
+
+## Changes in 1.1.5.51
+
+### Hotfix: Edge tracking domain `chomp.js` 404
+- On Cloudflare Edge domains, `/chomp.js` (and `/redirectless.js` / `track.php`) returned plain **Not found** because Worker origin passthrough only allowed click/postback/lp paths
+- Campaign CTA snippets load those assets from the tracking domain — LP click tracking broke when Edge was enabled
+- Passthrough allowlist now includes `chomp.js`, `redirectless.js`, and `track.php` (still blocks admin/login/settings on the edge hostname)
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- **Edge users: Sync campaigns then Deploy Worker** after Update Now — the Worker script must update for `chomp.js` to resolve on the tracking domain
+- Config / `.env` / storage preserved
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.50
 
 ## Changes in 1.1.5.50

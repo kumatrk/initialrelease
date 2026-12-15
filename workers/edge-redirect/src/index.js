@@ -142,11 +142,16 @@ function isClickPath(url) {
   return false;
 }
 
-/** Click paths and public tracker endpoints may reach origin. Everything else is 404. */
+/**
+ * Click paths and public tracker endpoints may reach origin. Everything else is 404.
+ * Must include LP scripts (chomp.js / redirectless.js) + track.php — campaign editor
+ * snippets load them from the tracking domain (often on this Worker).
+ */
 export function isOriginPassthrough(url) {
   if (isClickPath(url)) return true;
   const path = url.pathname.replace(/\/+$/, '') || '/';
-  if (/(?:^|\/)(?:postback|pixel|ringba-postback)\.php$/i.test(path)) return true;
+  if (/(?:^|\/)(?:postback|pixel|ringba-postback|track)\.php$/i.test(path)) return true;
+  if (/(?:^|\/)(?:chomp|redirectless)\.js$/i.test(path)) return true;
   if (/(?:^|\/)lp(?:\/|$)/i.test(path)) return true;
   if (/(?:^|\/)api\/domain-check\.php$/i.test(path)) return true;
   return false;
