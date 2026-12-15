@@ -173,7 +173,14 @@ final class AddonLoader
     {
         spl_autoload_register(function (string $class): void {
             foreach ($this->psr4 as $loader) {
-                $loader($class);
+                try {
+                    $loader($class);
+                } catch (Throwable $e) {
+                    // Catchable Errors only — declaration fatals vs core interfaces
+                    // are not catchable; keep core signatures backward-compatible.
+                    error_log('Honeycomb autoload failed for ' . $class . ': ' . $e->getMessage());
+                    continue;
+                }
                 if (class_exists($class, false)) {
                     return;
                 }

@@ -7,6 +7,7 @@ use SimpleKuma\Auth\Csrf;
 use SimpleKuma\Auth\Permission;
 use SimpleKuma\Honeycomb\AddonLoader;
 use SimpleKuma\Honeycomb\AddonStore;
+use SimpleKuma\Honeycomb\SettingsPanelInvoker;
 
 /** @var mysqli $db */
 /** @var \SimpleKuma\Auth\Permission|null $permission */
@@ -55,7 +56,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif ($panel === null) {
         $errors['general'] = 'This addon has no options panel, or it is not enabled.';
     } else {
-        $handled = $panel->handlePost($_POST, $_FILES);
+        $handled = SettingsPanelInvoker::handlePost($panel, $_POST, $_FILES);
         if ($handled === null) {
             $errors['general'] = 'Unknown settings action.';
         } elseif (!empty($handled['ok'])) {

@@ -1,3 +1,20 @@
+# Simple Kuma Tracker Version 1.1.5.49
+
+## Changes in 1.1.5.49
+
+### Hotfix: campaign create / Honeycomb boot 500
+- **1.1.5.48** required `SettingsPanelProvider::handlePost($post, $files = [])`, which made already-installed Honeycomb addons (1-arg `handlePost`) fatal on class load — uncatchable — so pages that boot Honeycomb (campaign create/edit, Honeycomb, etc.) returned **500**
+- Core interface restored to `handlePost(array $post): ?array` so old installed panels load again
+- Multipart still works: panels may keep an optional `$files` argument; `SettingsPanelInvoker` passes `$_FILES` when the panel accepts it
+- Addon autoload logs catchable load errors without aborting the whole boot
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- No need to reinstall Honeycomb addons for this fix
+- Config / `.env` / storage preserved
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.48
 
 ## Changes in 1.1.5.48
@@ -21,14 +38,14 @@
 - Migration **`117_honeycomb_addon_jobs.sql`** — on-demand addon job queue
 - `HoneycombKernel::addJobHandler()` + worker ticked from Honeycomb cron and HTTP poll
 - `honeycomb-addon.php` can stream zip downloads (`_download`) and accept multipart `_files`
-- Settings panels: `handlePost($post, $files = [])` (fixes fatal when older installed addons used the previous signature)
+- Settings panels gained optional `$files` on concrete addons; **superseded by 1.1.5.49** — do not stay on 48 if Honeycomb addons are installed (campaign create 500)
 - Local Honeycomb utility **Kuma Cloner** under `honeycomb-addons/addons/kuma-cloner` (catalog publish later)
 
 ### Upgrade notes
 - **Migration 117** runs on Update Now when pending
 - Config / `.env` / storage preserved
 - Edge users: Sync campaigns then Deploy Worker after Update Now so ISP / Connection Type rules apply on Edge
-- If an installed Honeycomb addon still fatals on `handlePost`, re-import/update that addon from the catalog (or reinstall) so its settings panel matches `handlePost($post, $files = [])`
+- **If you hit 500 on campaign create after 48:** update to **1.1.5.49** (do not reinstall addons first)
 
 ---
 
