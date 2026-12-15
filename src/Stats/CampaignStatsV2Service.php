@@ -13,6 +13,7 @@ use SimpleKuma\Facebook\MetaDeliveryStore;
 use SimpleKuma\Facebook\MetaEntityStatus;
 use SimpleKuma\Honeycomb\BindingStore;
 use SimpleKuma\Honeycomb\HoneycombCostAggregator;
+use SimpleKuma\Tracking\ConversionStatsClassifier;
 use SimpleKuma\Utils\Formatter;
 
 /**
@@ -2316,14 +2317,24 @@ class CampaignStatsV2Service
 
         $includedSql = $hasExclusionFlag ? ' AND cl.exclude_from_stats = 0' : '';
         // Clicks-first: never drive from conversions (account-wide scan on large installs).
+        // Match Dashboard / daily summary: opt-ins are not Conversions or Revenue.
+        $convCount = ConversionStatsClassifier::conversionCountCaseSql('cv.event_key', $this->db);
+        $optCount = ConversionStatsClassifier::optinCountCaseSql('cv.event_key');
+        $revCase = ConversionStatsClassifier::conversionRevenueCaseSql(
+            'cv.event_key',
+            $this->conversionAmountSql('cv'),
+            $this->db
+        );
         $convSql = "
-            SELECT COUNT(*) AS conversions,
-                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
+            SELECT COALESCE(SUM({$convCount}), 0) AS conversions,
+                   COALESCE(SUM({$optCount}), 0) AS optins,
+                   COALESCE(SUM({$revCase}), 0) AS revenue
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}{$parentSql}
         ";
         $conversions = 0;
+        $optins = 0;
         $revenue = 0.0;
         $convStmt = $this->db->prepare($convSql);
         if ($convStmt !== false) {
@@ -2332,6 +2343,7 @@ class CampaignStatsV2Service
             $convRow = $convStmt->get_result()->fetch_assoc() ?: [];
             $convStmt->close();
             $conversions = (int) ($convRow['conversions'] ?? 0);
+            $optins = (int) ($convRow['optins'] ?? 0);
             $revenue = (float) ($convRow['revenue'] ?? 0);
         }
 
@@ -2340,7 +2352,7 @@ class CampaignStatsV2Service
             'lp_clicks' => (int) ($row['lp_clicks'] ?? 0),
             'direct_clicks' => (int) ($row['direct_clicks'] ?? 0),
             'conversions' => $conversions,
-            'optins' => 0,
+            'optins' => $optins,
             'bot_clicks' => (int) ($row['bot_clicks'] ?? 0),
             'manual_cost' => (float) ($row['manual_cost'] ?? 0),
             'revenue' => $revenue,
@@ -2489,6 +2501,7 @@ class CampaignStatsV2Service
             }
         } else {
             // Clicks-first: STRAIGHT_JOIN from conversions walked the entire conversions table.
+            $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
             $convSql = "
                 SELECT {$groupExpr} AS group_key,
                        COUNT(*) AS conversions,
@@ -2499,6 +2512,7 @@ class CampaignStatsV2Service
                 {$joinLp}
                 WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}
                 {$parentSql}
+                  AND {$convWhere}
                 GROUP BY {$groupExpr}
             ";
             $convStmt = $this->db->prepare($convSql);
@@ -2661,6 +2675,7 @@ class CampaignStatsV2Service
             $convSelect[] = "{$parts['expr']} AS dim{$i}_key";
             $convGroup[] = $parts['expr'];
         }
+        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
         $convSql = '
             SELECT ' . implode(",\n                       ", $convSelect) . ',
                    COUNT(*) AS conversions,
@@ -2669,6 +2684,7 @@ class CampaignStatsV2Service
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             ' . $joinSql . '
             WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?' . $includedSql . $filterSql . '
+              AND ' . $convWhere . '
             GROUP BY ' . implode(', ', $convGroup);
         $convStmt = $this->db->prepare($convSql);
         if ($convStmt !== false) {
@@ -3204,6 +3220,7 @@ class CampaignStatsV2Service
             $convTypes = 'siss';
             $convParams = [$utcDayStart, $campaignId, $utcFrom, $utcTo];
         }
+        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
         $convSql = "
             SELECT {$convHourExpr} AS hour,
                    COUNT(*) AS conversions,
@@ -3212,6 +3229,7 @@ class CampaignStatsV2Service
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?
             {$includedSql}
+              AND {$convWhere}
             GROUP BY hour
         ";
         $convStmt = $this->db->prepare($convSql);
@@ -3548,6 +3566,7 @@ class CampaignStatsV2Service
             }
             $stmt->close();
         }
+        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
         $convSql = "
             SELECT {$dayExpr} AS day,
                    COUNT(*) AS conversions,
@@ -3556,6 +3575,7 @@ class CampaignStatsV2Service
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?
             {$includedSql}
+              AND {$convWhere}
             GROUP BY day
         ";
         $convStmt = $this->db->prepare($convSql);

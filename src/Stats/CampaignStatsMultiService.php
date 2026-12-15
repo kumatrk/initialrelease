@@ -8,6 +8,7 @@ use mysqli;
 use SimpleKuma\Entity\Campaign;
 use SimpleKuma\Facebook\FacebookCostAggregator;
 use SimpleKuma\Honeycomb\HoneycombCostAggregator;
+use SimpleKuma\Tracking\ConversionStatsClassifier;
 use SimpleKuma\Utils\Formatter;
 
 /**
@@ -68,10 +69,23 @@ final class CampaignStatsMultiService
                         $source = 'pre_aggregate';
                     }
                 }
+            } else {
+                // Non-UTC: same hard rule as Dashboard / single-campaign Hermes —
+                // full UTC days from clicks_daily_summary, thin raw edges only.
+                $segments = TimezoneSummaryBlend::segments($utcRange['from'], $utcRange['to']);
+                if (TimezoneSummaryBlend::resolveSource($segments) !== 'raw_clicks') {
+                    $blended = $this->querySummaryTotalsBlendedMulti($campaignIds, $segments, $filters);
+                    if ($blended !== null) {
+                        $totals = $blended['totals'];
+                        $source = $blended['source'];
+                    }
+                }
             }
         }
 
         if ($totals === null) {
+            // Single non-UTC day (or unreliable summary): indexed lean cover / campaign_ts.
+            // Classifier keeps opt-ins out of Conversions/Revenue (Dashboard parity).
             $totals = $this->queryLeanSummaryTotalsMulti(
                 $campaignIds,
                 $utcRange['from'],
@@ -518,6 +532,78 @@ final class CampaignStatsMultiService
     }
 
     /**
+     * Multi-campaign timezone blend: pre-agg full UTC days + lean edges (classifier-aware).
+     *
+     * @param list<int> $campaignIds
+     * @param list<array{type: 'preagg'|'raw', from: string, to: string}> $segments
+     * @return array{
+     *   totals: array{visitors: int, lp_clicks: int, direct_clicks: int, conversions: int, optins: int, bot_clicks: int, manual_cost: float, revenue: float},
+     *   source: string
+     * }|null
+     */
+    private function querySummaryTotalsBlendedMulti(
+        array $campaignIds,
+        array $segments,
+        CampaignStatsQueryFilters $filters
+    ): ?array {
+        foreach ($segments as $segment) {
+            if ($segment['type'] === 'preagg'
+                && !$this->allCampaignsSummaryReliable($campaignIds, $segment['from'], $segment['to'])
+            ) {
+                return null;
+            }
+        }
+
+        $totals = [
+            'visitors' => 0,
+            'lp_clicks' => 0,
+            'direct_clicks' => 0,
+            'conversions' => 0,
+            'optins' => 0,
+            'bot_clicks' => 0,
+            'manual_cost' => 0.0,
+            'revenue' => 0.0,
+        ];
+
+        foreach ($segments as $segment) {
+            if ($segment['type'] === 'preagg') {
+                $part = $this->preAggregateReader->querySummaryTotals(
+                    $campaignIds,
+                    $segment['from'],
+                    $segment['to'],
+                    $filters
+                );
+                if ($part === null) {
+                    return null;
+                }
+            } else {
+                $part = $this->queryLeanSummaryTotalsMulti(
+                    $campaignIds,
+                    $segment['from'],
+                    $segment['to'],
+                    $filters
+                );
+                if ($part === null) {
+                    return null;
+                }
+            }
+            $totals['visitors'] += (int) ($part['visitors'] ?? 0);
+            $totals['lp_clicks'] += (int) ($part['lp_clicks'] ?? 0);
+            $totals['direct_clicks'] += (int) ($part['direct_clicks'] ?? 0);
+            $totals['conversions'] += (int) ($part['conversions'] ?? 0);
+            $totals['optins'] += (int) ($part['optins'] ?? 0);
+            $totals['bot_clicks'] += (int) ($part['bot_clicks'] ?? 0);
+            $totals['manual_cost'] += (float) ($part['manual_cost'] ?? 0);
+            $totals['revenue'] += (float) ($part['revenue'] ?? 0);
+        }
+
+        return [
+            'totals' => $totals,
+            'source' => TimezoneSummaryBlend::resolveSource($segments),
+        ];
+    }
+
+    /**
      * Cover-index Campaign L0 when daily summary is incomplete for any selected campaign.
      *
      * @param list<int> $campaignIds
@@ -579,6 +665,7 @@ final class CampaignStatsMultiService
         }
         $stmt->close();
 
+        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
         $convSql = "
             SELECT cl.campaign_id AS group_key,
                    COUNT(*) AS conversions,
@@ -586,6 +673,7 @@ final class CampaignStatsMultiService
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$included}{$filterSql}
+              AND {$convWhere}
             GROUP BY cl.campaign_id
         ";
         $convStmt = $this->db->prepare($convSql);
@@ -903,14 +991,24 @@ final class CampaignStatsMultiService
         $stmt->close();
 
         $includedSql = $hasExclusionFlag ? ' AND cl.exclude_from_stats = 0' : '';
+        // Match Dashboard / summary: opt-ins are not Conversions or Revenue.
+        $convCount = ConversionStatsClassifier::conversionCountCaseSql('cv.event_key', $this->db);
+        $optCount = ConversionStatsClassifier::optinCountCaseSql('cv.event_key');
+        $revCase = ConversionStatsClassifier::conversionRevenueCaseSql(
+            'cv.event_key',
+            $this->conversionAmountSql('cv'),
+            $this->db
+        );
         $convSql = "
-            SELECT COUNT(*) AS conversions,
-                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
+            SELECT COALESCE(SUM({$convCount}), 0) AS conversions,
+                   COALESCE(SUM({$optCount}), 0) AS optins,
+                   COALESCE(SUM({$revCase}), 0) AS revenue
             FROM clicks cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}
         ";
         $conversions = 0;
+        $optins = 0;
         $revenue = 0.0;
         $convStmt = $this->db->prepare($convSql);
         if ($convStmt !== false) {
@@ -919,6 +1017,7 @@ final class CampaignStatsMultiService
             $convRow = $convStmt->get_result()->fetch_assoc() ?: [];
             $convStmt->close();
             $conversions = (int) ($convRow['conversions'] ?? 0);
+            $optins = (int) ($convRow['optins'] ?? 0);
             $revenue = (float) ($convRow['revenue'] ?? 0);
         }
 
@@ -927,7 +1026,7 @@ final class CampaignStatsMultiService
             'lp_clicks' => (int) ($row['lp_clicks'] ?? 0),
             'direct_clicks' => (int) ($row['direct_clicks'] ?? 0),
             'conversions' => $conversions,
-            'optins' => 0,
+            'optins' => $optins,
             'bot_clicks' => (int) ($row['bot_clicks'] ?? 0),
             'manual_cost' => (float) ($row['manual_cost'] ?? 0),
             'revenue' => $revenue,
@@ -1102,6 +1201,7 @@ final class CampaignStatsMultiService
             $convTypes = 's' . str_repeat('i', count($campaignIds)) . 'ss';
             $convParams = array_merge([$utcDayStart], $campaignIds, [$utcFrom, $utcTo]);
         }
+        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
         $convSql = "
             SELECT {$convHourExpr} AS hour,
                    COUNT(*) AS conversions,
@@ -1110,6 +1210,7 @@ final class CampaignStatsMultiService
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?
             {$includedSql}
+              AND {$convWhere}
             GROUP BY hour
         ";
         $convStmt = $this->db->prepare($convSql);

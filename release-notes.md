@@ -1,3 +1,19 @@
+# Simple Kuma Tracker Version 1.1.5.50
+
+## Changes in 1.1.5.50
+
+### Hotfix: Combine Campaigns revenue vs Dashboard
+- Hermes **Combine / All campaigns** lean KPI path counted every `conversions` row (including opt-ins) as Conversions + Revenue; Dashboard already excluded opt-ins via `ConversionStatsClassifier`
+- Lean summary / chart / breakdown queries now use the same classifier (opt-ins stay in Opt-ins, not Revenue)
+- Multi-campaign non-UTC ranges use **TimezoneSummaryBlend** like Dashboard / single-campaign Hermes — full UTC days from `clicks_daily_summary`, thin raw edges only (keeps summary-first; no fat click scans / scoped Meta cost joins)
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged (reporting is origin-side)
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.49
 
 ## Changes in 1.1.5.49
