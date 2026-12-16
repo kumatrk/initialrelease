@@ -108,25 +108,6 @@ $loadDashboardExport = static function () use ($db, $dateFrom, $dateTo, $userTim
     }, 30);
 };
 
-$loadDashboardOverview = static function () use ($db, $dateFrom, $dateTo, $userTimezone, $allowedStatuses, $userId, $dashBucket): array {
-    $includeChart = empty($GLOBALS['dashboardChartsHidden']);
-    $includePeriod = empty($GLOBALS['dashboardPeriodHidden']);
-    $cacheKey = \SimpleKuma\Stats\StatsResponseCache::makeKey($userId, 'dashboard_overview', [
-        $dateFrom,
-        $dateTo,
-        $userTimezone,
-        $allowedStatuses,
-        $includeChart ? 'chart' : 'nochart',
-        $includePeriod ? 'period' : 'noperiod',
-        $dashBucket,
-        \SimpleKuma\Stats\StatsResponseCache::clicksFreshnessToken($db),
-    ]);
-    return \SimpleKuma\Stats\StatsResponseCache::remember($cacheKey, static function () use ($db, $dateFrom, $dateTo, $userTimezone, $allowedStatuses, $includeChart, $dashBucket, $includePeriod) {
-        $service = new \SimpleKuma\Stats\DashboardStatsService($db);
-        return $service->loadOverviewAndChart($dateFrom, $dateTo, $userTimezone, $allowedStatuses, $includeChart, $dashBucket, $includePeriod);
-    }, \SimpleKuma\Stats\StatsResponseCache::TTL_DASHBOARD);
-};
-
 // Handle CSV export FIRST - before any HTML output
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     $payload = $loadDashboardExport();
@@ -182,28 +163,22 @@ $stmt = $db->query("SELECT value FROM settings WHERE `key` = 'getting_started_di
 $guideRow = $stmt ? $stmt->fetch_assoc() : null;
 $showGettingStarted = !($guideRow['value'] ?? false);
 
-$payload = $loadDashboardOverview();
-$stats = $payload['stats'];
-$utcDateFrom = $payload['utcDateFrom'];
-$utcDateTo = $payload['utcDateTo'];
-$clicks = (int)$payload['clicks'];
-$lpClicks = (int)$payload['lpClicks'];
-$conversions = (int)$payload['conversions'];
-$revenue = (float)$payload['revenue'];
-$cost = (float)$payload['cost'];
-$profit = (float)$payload['profit'];
-$roi = (float)$payload['roi'];
-$epc = (float)$payload['epc'];
-$ctr = (float)$payload['ctr'];
-$cr = (float)$payload['cr'];
-$periodRows = is_array($payload['periodRows'] ?? null) ? $payload['periodRows'] : [];
-$periodNote = is_string($payload['periodNote'] ?? null) ? $payload['periodNote'] : '';
-$periodBucket = in_array($payload['periodBucket'] ?? '', ['day', 'week', 'month'], true) ? $payload['periodBucket'] : $dashBucket;
-$chartLabels = $payload['chartLabels'];
-$clicksData = $payload['clicksData'];
-$conversionsData = $payload['conversionsData'];
-$revenueData = $payload['revenueData'];
-$isSingleDay = (bool)$payload['isSingleDay'];
+// Paint chrome immediately — overview KPI/period/chart load via AJAX (avoids white-page wait).
+$clicks = 0;
+$conversions = 0;
+$revenue = 0.0;
+$cost = 0.0;
+$profit = 0.0;
+$roi = 0.0;
+$epc = 0.0;
+$cr = 0.0;
+$periodRows = [];
+$periodNote = '';
+$periodBucket = $dashBucket;
+$chartLabels = [];
+$clicksData = [];
+$conversionsData = [];
+$revenueData = [];
 $dashboardChartsHidden = !empty($GLOBALS['dashboardChartsHidden']);
 $includeDashboardChart = !$dashboardChartsHidden;
 $includeDashboardPeriod = empty($GLOBALS['dashboardPeriodHidden']);
@@ -219,7 +194,46 @@ $dashboardCampaignsApiUrl = rtrim(APP_BASE_URL, '/') . '/api-dashboard-campaigns
     . '&date_to=' . rawurlencode($dateTo)
     . '&campaigns_page=' . (int)$campaignsPage
     . $statusQueryForApi;
+$dashboardOverviewApiUrl = rtrim(APP_BASE_URL, '/') . '/api-dashboard-overview.php'
+    . '?date_from=' . rawurlencode($dateFrom)
+    . '&date_to=' . rawurlencode($dateTo)
+    . '&dash_bucket=' . rawurlencode($dashBucket)
+    . '&include_chart=' . ($includeDashboardChart ? '1' : '0')
+    . '&include_period=' . ($includeDashboardPeriod ? '1' : '0')
+    . $statusQueryForApi;
+$kumaLoaderUrl = rtrim(ASSETS_BASE_URL, '/') . '/assets/images/kuma-loader.gif';
 ?>
+<style>
+.kuma-loader {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 28px 16px;
+    text-align: center;
+    color: #777;
+    font-size: 13px;
+}
+.kuma-loader img {
+    display: block;
+    width: 64px;
+    height: 64px;
+    object-fit: contain;
+}
+.kuma-loader--sm img { width: 48px; height: 48px; }
+.kuma-loader--lg img { width: 96px; height: 96px; }
+.dashboard-stats-grid.is-loading .dash-kpi-value { opacity: 0.35; }
+#dashboard-overview-error {
+    display: none;
+    margin-bottom: 16px;
+    padding: 12px 16px;
+    border-radius: 8px;
+    background: #ffebee;
+    color: #c62828;
+    font-size: 13px;
+}
+</style>
 
 <!-- Motivational Quote -->
 <div style="margin-bottom: 16px; padding: 0 16px;">
@@ -603,38 +617,46 @@ document.addEventListener('keydown', function(e) {
 </div>
 <?php endif; ?>
 
+<div id="dashboard-overview-error" role="alert"></div>
+<div id="dashboard-overview-loader" class="kuma-loader kuma-loader--lg" style="margin-bottom: 20px;"
+     data-overview-url="<?= htmlspecialchars($dashboardOverviewApiUrl) ?>"
+     data-currency="<?= htmlspecialchars($userCurrency) ?>"
+     data-include-chart="<?= $includeDashboardChart ? '1' : '0' ?>"
+     data-include-period="<?= $includeDashboardPeriod ? '1' : '0' ?>">
+    <img src="<?= htmlspecialchars($kumaLoaderUrl) ?>" alt="" width="96" height="96">
+    <div class="kuma-loader-label">Loading dashboard stats…</div>
+</div>
+
 <!-- Stats Cards -->
-<div class="dashboard-stats-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 32px;">
+<div class="dashboard-stats-grid is-loading" id="dashboard-stats-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 32px;">
     <div class="card" style="padding: 16px;">
         <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Views</div>
-        <div style="font-size: 28px; font-weight: 700; color: var(--accent);"><?= number_format($clicks) ?></div>
+        <div class="dash-kpi-value" id="dash-kpi-views" style="font-size: 28px; font-weight: 700; color: var(--accent);">—</div>
         <div style="font-size: 11px; color: #999; margin-top: 4px;">👁️ Campaign link clicks</div>
     </div>
     
     <div class="card" style="padding: 16px;">
         <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Conversions</div>
-        <div style="font-size: 28px; font-weight: 700; color: var(--accent);"><?= number_format($conversions) ?></div>
-        <div style="font-size: 11px; color: #999; margin-top: 4px;">💰 CR: <?= number_format($cr, 2) ?>%</div>
+        <div class="dash-kpi-value" id="dash-kpi-conversions" style="font-size: 28px; font-weight: 700; color: var(--accent);">—</div>
+        <div class="dash-kpi-sub" id="dash-kpi-cr" style="font-size: 11px; color: #999; margin-top: 4px;">💰 CR: —</div>
     </div>
     
     <div class="card" style="padding: 16px;">
         <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Revenue</div>
-        <div style="font-size: 28px; font-weight: 700; color: #28a745;"><?= Formatter::formatCurrency($revenue, $userCurrency) ?></div>
-        <div style="font-size: 11px; color: #999; margin-top: 4px;">📈 EPC: <?= Formatter::formatCurrency($epc, $userCurrency) ?></div>
+        <div class="dash-kpi-value" id="dash-kpi-revenue" style="font-size: 28px; font-weight: 700; color: #28a745;">—</div>
+        <div class="dash-kpi-sub" id="dash-kpi-epc" style="font-size: 11px; color: #999; margin-top: 4px;">📈 EPC: —</div>
     </div>
     
     <div class="card" style="padding: 16px;">
         <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Cost</div>
-        <div style="font-size: 28px; font-weight: 700; color: #d32f2f;"><?= Formatter::formatCurrency($cost, $userCurrency) ?></div>
+        <div class="dash-kpi-value" id="dash-kpi-cost" style="font-size: 28px; font-weight: 700; color: #d32f2f;">—</div>
         <div style="font-size: 11px; color: #999; margin-top: 4px;">💸 Spend</div>
     </div>
     
     <div class="card" style="padding: 16px;">
         <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Profit</div>
-        <div style="font-size: 28px; font-weight: 700; color: <?= $profit >= 0 ? '#28a745' : '#d32f2f' ?>;">
-            <?= Formatter::formatCurrency($profit, $userCurrency) ?>
-        </div>
-        <div style="font-size: 11px; color: #999; margin-top: 4px;">🎯 ROI: <?= number_format($roi, 1) ?>%</div>
+        <div class="dash-kpi-value" id="dash-kpi-profit" style="font-size: 28px; font-weight: 700; color: #28a745;">—</div>
+        <div class="dash-kpi-sub" id="dash-kpi-roi" style="font-size: 11px; color: #999; margin-top: 4px;">🎯 ROI: —</div>
     </div>
 </div>
 
@@ -661,53 +683,12 @@ $periodLabels = ['day' => 'Day', 'week' => 'Week', 'month' => 'Month'];
             <button type="button" class="btn btn-sm btn-secondary" data-dashboard-period-toggle="hide">Hide totals</button>
         </div>
     </div>
-    <div class="card-body" style="padding: 16px 20px 20px;">
-        <p style="margin: 0 0 12px 0; font-size: 12px; color: #777;">Tracked cost is the click cost on the daily summary. The Cost card above is ad-network spend for the whole range.</p>
-        <?php if ($periodRows === []): ?>
-            <p style="margin: 0; font-size: 13px; color: #666;"><?= htmlspecialchars($periodNote !== '' ? $periodNote : 'No daily summary rows in this range.') ?></p>
-        <?php else: ?>
-            <?php if ($periodNote !== ''): ?>
-                <p style="margin: 0 0 12px 0; font-size: 13px; color: #666;"><?= htmlspecialchars($periodNote) ?></p>
-            <?php endif; ?>
-            <div class="table-wrapper">
-                <table class="table">
-                    <thead>
-                        <tr>
-                            <th>Period</th>
-                            <th>Visits</th>
-                            <th>LP clicks</th>
-                            <th>Direct</th>
-                            <th>Clicks</th>
-                            <th>Conv</th>
-                            <th title="Click cost stored on the daily summary">Tracked cost</th>
-                            <th>Revenue</th>
-                            <th>Profit</th>
-                            <th>ROI</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach ($periodRows as $periodRow): ?>
-                            <?php
-                            $periodProfit = (float)$periodRow['profit'];
-                            $periodRoi = (float)$periodRow['roi'];
-                            ?>
-                            <tr>
-                                <td><?= htmlspecialchars((string)$periodRow['label']) ?></td>
-                                <td><?= number_format((int)$periodRow['views']) ?></td>
-                                <td><?= number_format((int)$periodRow['lp_clicks']) ?></td>
-                                <td><?= number_format((int)$periodRow['direct_clicks']) ?></td>
-                                <td><?= number_format((int)$periodRow['clicks']) ?></td>
-                                <td><?= number_format((int)$periodRow['conversions']) ?></td>
-                                <td><?= Formatter::formatCurrency((float)$periodRow['cost'], $userCurrency) ?></td>
-                                <td style="color: #28a745; font-weight: 600;"><?= Formatter::formatCurrency((float)$periodRow['revenue'], $userCurrency) ?></td>
-                                <td style="color: <?= $periodProfit >= 0 ? '#28a745' : '#d32f2f' ?>; font-weight: 600;"><?= Formatter::formatCurrency($periodProfit, $userCurrency) ?></td>
-                                <td style="color: <?= $periodRoi >= 0 ? '#28a745' : '#d32f2f' ?>; font-weight: 600;"><?= number_format($periodRoi, 1) ?>%</td>
-                            </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-        <?php endif; ?>
+    <div class="card-body" style="padding: 16px 20px 20px;" id="dashboard-period-body">
+        <div class="kuma-loader kuma-loader--sm" id="dashboard-period-loader">
+            <img src="<?= htmlspecialchars($kumaLoaderUrl) ?>" alt="" width="48" height="48">
+            <div class="kuma-loader-label">Loading period totals…</div>
+        </div>
+        <div id="dashboard-period-content" style="display:none;"></div>
     </div>
 </div>
 <?php else: ?>
@@ -725,7 +706,11 @@ $periodLabels = ['day' => 'Day', 'week' => 'Week', 'month' => 'Month'];
         <button type="button" class="btn btn-sm btn-secondary" data-dashboard-chart-toggle="hide">Hide chart</button>
     </div>
     <div class="card-body performance-chart-container" style="padding: 24px; position: relative;">
-        <canvas id="performanceChart"></canvas>
+        <div class="kuma-loader" id="dashboard-chart-loader">
+            <img src="<?= htmlspecialchars($kumaLoaderUrl) ?>" alt="" width="64" height="64">
+            <div class="kuma-loader-label">Loading chart…</div>
+        </div>
+        <canvas id="performanceChart" style="display:none;"></canvas>
     </div>
 </div>
 <?php else: ?>
@@ -738,6 +723,13 @@ $periodLabels = ['day' => 'Day', 'week' => 'Week', 'month' => 'Month'];
 <?php if ($includeDashboardChart): ?>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script>
+window.dashboardChartSeries = {
+    labels: [],
+    clicks: [],
+    conversions: [],
+    revenue: []
+};
+
 function getDashboardChartTheme() {
     const root = getComputedStyle(document.documentElement);
     const css = (name, fallback) => {
@@ -773,10 +765,11 @@ function initPerformanceChart() {
     }
 
     const theme = getDashboardChartTheme();
-    const chartLabels = <?= json_encode($chartLabels ?? []) ?>;
-    const clicksData = <?= json_encode($clicksData ?? []) ?>;
-    const conversionsData = <?= json_encode($conversionsData ?? []) ?>;
-    const revenueData = <?= json_encode($revenueData ?? []) ?>;
+    const series = window.dashboardChartSeries || {};
+    const chartLabels = Array.isArray(series.labels) ? series.labels.slice() : [];
+    const clicksData = Array.isArray(series.clicks) ? series.clicks.slice() : [];
+    const conversionsData = Array.isArray(series.conversions) ? series.conversions.slice() : [];
+    const revenueData = Array.isArray(series.revenue) ? series.revenue.slice() : [];
 
     if (!Array.isArray(chartLabels) || !Array.isArray(clicksData) || !Array.isArray(conversionsData) || !Array.isArray(revenueData)) {
         console.error('Chart data is invalid');
@@ -971,12 +964,10 @@ function initPerformanceChart() {
     }
 }
 
-document.addEventListener('DOMContentLoaded', function() {
-    initPerformanceChart();
-});
-
 window.addEventListener('kuma-theme-change', function() {
-    initPerformanceChart();
+    if (window.dashboardChartSeries && window.dashboardChartSeries.labels && window.dashboardChartSeries.labels.length) {
+        initPerformanceChart();
+    }
 });
 </script>
 <?php endif; ?>
@@ -986,19 +977,21 @@ window.addEventListener('kuma-theme-change', function() {
     <div class="card-header">
         <h2 class="card-title">Campaign Performance</h2>
         <div style="display: flex; gap: 8px; align-items: center;">
-            <button type="button" class="btn btn-secondary" id="dashboard-customize-columns">Columns</button>
+            <div class="kuma-column-picker-wrap">
+                <button type="button" class="btn btn-secondary" id="dashboard-customize-columns" aria-expanded="false" aria-controls="dashboard-column-picker">Columns</button>
+                <div id="dashboard-column-picker" class="kuma-column-picker" hidden role="dialog" aria-label="Choose columns"></div>
+            </div>
             <a href="?page=dashboard&export=csv&date_from=<?= htmlspecialchars($dateFrom) ?>&date_to=<?= htmlspecialchars($dateTo) ?>" class="btn btn-secondary">📥 Export CSV</a>
         </div>
     </div>
     <div class="card-body" id="dashboard-campaigns-body"
          data-campaigns-url="<?= htmlspecialchars($dashboardCampaignsApiUrl) ?>"
          data-currency="<?= htmlspecialchars($userCurrency) ?>">
-        <div id="dashboard-campaigns-loading" style="text-align:center; padding:40px; color:#666;">
-            <div style="font-size:14px; margin-bottom:8px;">Loading campaign performance…</div>
-            <div style="font-size:12px; color:#999;">Overview and chart loaded first for faster page start.</div>
+        <div id="dashboard-campaigns-loading" class="kuma-loader">
+            <img src="<?= htmlspecialchars($kumaLoaderUrl) ?>" alt="" width="64" height="64">
+            <div class="kuma-loader-label">Loading campaign performance…</div>
         </div>
         <div id="dashboard-campaigns-error" style="display:none; text-align:center; padding:24px; color:#c62828;"></div>
-        <div id="dashboard-column-picker" hidden style="display:none; flex-wrap:wrap; gap:10px; padding:8px 0 12px; font-size:13px;"></div>
         <div id="dashboard-campaigns-content"></div>
     </div>
 </div>
@@ -1008,6 +1001,177 @@ $dashColJs = __DIR__ . '/../public/assets/js/dashboard-columns.js';
 $dashColVer = is_file($dashColJs) ? (string)filemtime($dashColJs) : '1';
 ?>
 <script src="<?= ASSETS_BASE_URL ?>/assets/js/dashboard-columns.js?v=<?= htmlspecialchars($dashColVer) ?>"></script>
+<script>
+(function() {
+    function fmtInt(n) {
+        return (Number(n) || 0).toLocaleString();
+    }
+    function escapeHtml(s) {
+        return String(s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+    function setText(id, text) {
+        var el = document.getElementById(id);
+        if (el) el.textContent = text;
+    }
+    function renderPeriod(period, currency) {
+        var loader = document.getElementById('dashboard-period-loader');
+        var content = document.getElementById('dashboard-period-content');
+        if (!content) return;
+        if (loader) loader.style.display = 'none';
+        content.style.display = 'block';
+        var rows = (period && Array.isArray(period.rows)) ? period.rows : [];
+        var note = (period && period.note) ? String(period.note) : '';
+        var html = '<p style="margin: 0 0 12px 0; font-size: 12px; color: #777;">Tracked cost is the click cost on the daily summary. The Cost card above is ad-network spend for the whole range.</p>';
+        if (!rows.length) {
+            html += '<p style="margin: 0; font-size: 13px; color: #666;">' + escapeHtml(note || 'No daily summary rows in this range.') + '</p>';
+            content.innerHTML = html;
+            return;
+        }
+        if (note) {
+            html += '<p style="margin: 0 0 12px 0; font-size: 13px; color: #666;">' + escapeHtml(note) + '</p>';
+        }
+        html += '<div class="table-wrapper"><table class="table"><thead><tr>'
+            + '<th>Period</th><th>Visits</th><th>LP clicks</th><th>Direct</th><th>Clicks</th><th>Conv</th>'
+            + '<th title="Click cost stored on the daily summary">Tracked cost</th><th>Revenue</th><th>Profit</th><th>ROI</th>'
+            + '</tr></thead><tbody>';
+        rows.forEach(function(row) {
+            var profit = Number(row.profit) || 0;
+            var roi = Number(row.roi) || 0;
+            var profitColor = profit >= 0 ? '#28a745' : '#d32f2f';
+            var roiColor = roi >= 0 ? '#28a745' : '#d32f2f';
+            html += '<tr>'
+                + '<td>' + escapeHtml(row.label || '') + '</td>'
+                + '<td>' + fmtInt(row.views) + '</td>'
+                + '<td>' + fmtInt(row.lp_clicks) + '</td>'
+                + '<td>' + fmtInt(row.direct_clicks) + '</td>'
+                + '<td>' + fmtInt(row.clicks) + '</td>'
+                + '<td>' + fmtInt(row.conversions) + '</td>'
+                + '<td>' + escapeHtml(row.cost_fmt || ('$' + (Number(row.cost) || 0).toFixed(2))) + '</td>'
+                + '<td style="color:#28a745;font-weight:600;">' + escapeHtml(row.revenue_fmt || ('$' + (Number(row.revenue) || 0).toFixed(2))) + '</td>'
+                + '<td style="color:' + profitColor + ';font-weight:600;">' + escapeHtml(row.profit_fmt || ('$' + profit.toFixed(2))) + '</td>'
+                + '<td style="color:' + roiColor + ';font-weight:600;">' + roi.toFixed(1) + '%</td>'
+                + '</tr>';
+        });
+        html += '</tbody></table></div>';
+        content.innerHTML = html;
+        // Prefer server-formatted money when present; else leave $ fallback above.
+        void currency;
+    }
+
+    function applyKpi(kpi) {
+        var grid = document.getElementById('dashboard-stats-grid');
+        if (grid) grid.classList.remove('is-loading');
+        setText('dash-kpi-views', fmtInt(kpi.clicks));
+        setText('dash-kpi-conversions', fmtInt(kpi.conversions));
+        setText('dash-kpi-cr', '💰 CR: ' + (Number(kpi.cr) || 0).toFixed(2) + '%');
+        setText('dash-kpi-revenue', kpi.revenue_fmt || ('$' + (Number(kpi.revenue) || 0).toFixed(2)));
+        setText('dash-kpi-epc', '📈 EPC: ' + (kpi.epc_fmt || ('$' + (Number(kpi.epc) || 0).toFixed(2))));
+        setText('dash-kpi-cost', kpi.cost_fmt || ('$' + (Number(kpi.cost) || 0).toFixed(2)));
+        var profitEl = document.getElementById('dash-kpi-profit');
+        if (profitEl) {
+            var profit = Number(kpi.profit) || 0;
+            profitEl.textContent = kpi.profit_fmt || ('$' + profit.toFixed(2));
+            profitEl.style.color = profit >= 0 ? '#28a745' : '#d32f2f';
+        }
+        setText('dash-kpi-roi', '🎯 ROI: ' + (Number(kpi.roi) || 0).toFixed(1) + '%');
+    }
+
+    function loadDashboardOverview() {
+        var meta = document.getElementById('dashboard-overview-loader');
+        if (!meta) return;
+        var url = meta.getAttribute('data-overview-url');
+        if (!url) return;
+        var includeChart = meta.getAttribute('data-include-chart') === '1';
+        var includePeriod = meta.getAttribute('data-include-period') === '1';
+        var currency = meta.getAttribute('data-currency') || 'USD';
+        var errorEl = document.getElementById('dashboard-overview-error');
+
+        function fetchOverview(attempt) {
+            return fetch(url, {
+                credentials: 'same-origin',
+                headers: { 'Accept': 'application/json' }
+            }).then(function(res) {
+                return res.json().then(function(data) {
+                    return { ok: res.ok, data: data };
+                });
+            }).then(function(result) {
+                if (result.data && result.data.busy && attempt < 2) {
+                    return new Promise(function(resolve) {
+                        setTimeout(function() { resolve(fetchOverview(attempt + 1)); }, 800);
+                    });
+                }
+                return result;
+            });
+        }
+
+        fetchOverview(0).then(function(result) {
+            meta.style.display = 'none';
+            if (!result.ok || !result.data || !result.data.ok) {
+                var msg = (result.data && result.data.error) ? result.data.error : 'Failed to load dashboard stats';
+                if (errorEl) {
+                    errorEl.style.display = 'block';
+                    errorEl.textContent = msg;
+                }
+                if (includePeriod) {
+                    var pl = document.getElementById('dashboard-period-loader');
+                    var pc = document.getElementById('dashboard-period-content');
+                    if (pl) pl.style.display = 'none';
+                    if (pc) {
+                        pc.style.display = 'block';
+                        pc.innerHTML = '<p style="margin:0;font-size:13px;color:#c62828;">Could not load period totals.</p>';
+                    }
+                }
+                if (includeChart) {
+                    var cl = document.getElementById('dashboard-chart-loader');
+                    if (cl) cl.style.display = 'none';
+                }
+                return;
+            }
+            applyKpi(result.data.kpi || {});
+            if (includePeriod) {
+                var period = result.data.period || {};
+                // Attach formatted money using API currency helpers when missing
+                (period.rows || []).forEach(function(row) {
+                    if (!row.cost_fmt) row.cost_fmt = '$' + (Number(row.cost) || 0).toFixed(2);
+                    if (!row.revenue_fmt) row.revenue_fmt = '$' + (Number(row.revenue) || 0).toFixed(2);
+                    if (!row.profit_fmt) row.profit_fmt = '$' + (Number(row.profit) || 0).toFixed(2);
+                });
+                renderPeriod(period, currency);
+            }
+            if (includeChart && typeof initPerformanceChart === 'function') {
+                var chart = result.data.chart || {};
+                window.dashboardChartSeries = {
+                    labels: chart.labels || [],
+                    clicks: chart.clicks || [],
+                    conversions: chart.conversions || [],
+                    revenue: chart.revenue || []
+                };
+                var chartLoader = document.getElementById('dashboard-chart-loader');
+                var canvas = document.getElementById('performanceChart');
+                if (chartLoader) chartLoader.style.display = 'none';
+                if (canvas) canvas.style.display = 'block';
+                initPerformanceChart();
+            }
+        }).catch(function() {
+            meta.style.display = 'none';
+            if (errorEl) {
+                errorEl.style.display = 'block';
+                errorEl.textContent = 'Failed to load dashboard stats';
+            }
+        });
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', loadDashboardOverview);
+    } else {
+        loadDashboardOverview();
+    }
+})();
+</script>
 <script>
 (function() {
     var activeCampaignsAbort = null;

@@ -196,9 +196,18 @@ final class FunnelPathTracker
         $this->bumpPath($campaignId, $summaryDate, $newPathKey, 1, 1, 0, 0.0, 0.0);
     }
 
-    public function recordConversion(string $clickId, float $revenue = 0.0): void
+    /**
+     * Bump funnel path/offer conversion counters. Callers must pass purchase-class
+     * events only; when $eventKey is set, ConversionStatsClassifier is re-checked.
+     */
+    public function recordConversion(string $clickId, float $revenue = 0.0, ?string $eventKey = null): void
     {
         if (!$this->tablesExist()) {
+            return;
+        }
+        if ($eventKey !== null
+            && !\SimpleKuma\Tracking\ConversionStatsClassifier::countsAsConversion($eventKey, $this->db)
+        ) {
             return;
         }
         $click = $this->loadClick($clickId);

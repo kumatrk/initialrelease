@@ -41,8 +41,18 @@ class Formatter
             $userTimezone = $timezoneMap[$userTimezone];
         }
 
+        // Etc/UTC is a valid IANA name but some stats paths only special-case "UTC".
+        if (strcasecmp($userTimezone, 'Etc/UTC') === 0 || strcasecmp($userTimezone, 'UTC') === 0) {
+            return 'UTC';
+        }
+
         try {
-            return (new \DateTimeZone($userTimezone))->getName();
+            $name = (new \DateTimeZone($userTimezone))->getName();
+            if (strcasecmp($name, 'Etc/UTC') === 0) {
+                return 'UTC';
+            }
+
+            return $name;
         } catch (\Exception $e) {
             error_log("Invalid timezone '{$userTimezone}': " . $e->getMessage());
             return 'UTC';

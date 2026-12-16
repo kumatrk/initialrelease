@@ -1314,39 +1314,79 @@ body.stats-v2-multi-campaign .stats-v2-field-token-value {
     padding: 12px 16px 0;
 }
 
-.stats-v2-column-picker {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    padding: 8px 16px 12px;
-    font-size: 13px;
-    border-bottom: 1px solid var(--stats-v2-border);
-    color: var(--stats-v2-text);
+/* Stats V2 Columns panel — same dropdown pattern as Dashboard (.kuma-column-picker) */
+.stats-v2-table-toolbar .kuma-column-picker-wrap {
+    margin-left: auto;
 }
 
-.stats-v2-column-picker.hidden {
-    display: none;
+.stats-v2-column-picker.kuma-column-picker {
+    /* Panel chrome comes from main.css .kuma-column-picker */
+    color: var(--stats-v2-text, var(--text-primary));
+    background: var(--stats-v2-surface, var(--surface-raised));
+    border-color: var(--stats-v2-border, var(--table-border));
+    min-width: 260px;
+    max-height: 360px;
+    left: auto;
+    right: 0;
+}
+
+.stats-v2-column-picker.hidden,
+.stats-v2-column-picker[hidden] {
+    display: none !important;
+}
+
+.stats-v2-column-picker.kuma-column-picker.is-open {
+    display: flex !important;
 }
 
 .stats-v2-column-picker label {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 8px;
+    padding: 4px 2px;
+    margin: 0;
+    font-weight: 500;
+    cursor: pointer;
+    border-radius: 4px;
+}
+
+.stats-v2-column-picker label:hover {
+    background: var(--stats-v2-surface-hover, var(--table-row-hover));
 }
 
 .stats-v2-column-picker .stats-v2-col-note {
-    flex-basis: 100%;
+    display: block;
+    margin: 6px 0 4px;
+    padding: 6px 0 0;
+    border-top: 1px solid var(--stats-v2-border, var(--table-border));
     color: var(--stats-v2-muted, #6b7280);
-    font-size: 12px;
+    font-size: 11px;
+    line-height: 1.35;
 }
 
 .stats-v2-column-picker .col-move {
     border: 0;
     background: transparent;
-    color: inherit;
+    color: var(--stats-v2-muted, #888);
     cursor: pointer;
-    padding: 0 2px;
+    padding: 2px 4px;
     line-height: 1;
+    font-size: 11px;
+    border-radius: 3px;
+    opacity: 0.55;
+}
+
+.stats-v2-column-picker label:hover .col-move {
+    opacity: 1;
+}
+
+.stats-v2-column-picker .col-move:hover {
+    background: rgba(0, 0, 0, 0.06);
+    color: var(--stats-v2-text, var(--text-primary));
+}
+
+.stats-v2-table thead th.num {
+    min-width: 88px;
 }
 
 .stats-v2-table tbody tr.child-row td:first-child {

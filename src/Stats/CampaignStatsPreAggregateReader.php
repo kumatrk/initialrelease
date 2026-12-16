@@ -69,7 +69,9 @@ final class CampaignStatsPreAggregateReader
     }
 
     /**
-     * Pre-agg summary works when token filter is off (other filters map to summary columns).
+     * Pre-agg summary when token filter is off and no offer/landing/TS filter.
+     * Those filters have columns on clicks_daily_summary, but unfiltered Meta/API
+     * cost overlay is campaign-scoped — filtered money must use scoped/lean paths.
      */
     public function canUseSummary(CampaignStatsQueryFilters $filters): bool
     {

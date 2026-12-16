@@ -1,3 +1,30 @@
+# Simple Kuma Tracker Version 1.1.5.52
+
+## Changes in 1.1.5.52
+
+### Hermes Breakdown speed (large datasets)
+- Campaign Stats **Breakdown** could hit `max_statement_time` on ~75k+ clicks/day (Offer / Hour / geo / device, etc.) → red banner “Couldn't load breakdown” while KPI cards still loaded
+- Lean path now uses **index-only `COUNT(*)`** + covering indexes, conversions-first joins, and summary reliability checks that stay index-only (no fat `exclude_from_stats` / `SUM(lp)` scans on `idx_campaign_ts`)
+- **Migration 118:** additive `idx_clicks_campaign_ts_{country,region,city,device,os,browser,…,ad_id,adset_id}` — Update Now may spend extra time building indexes once on large `clicks` tables; reporting still works if an index is not present yet (falls back, may be slower)
+- Timezone windows and KPI totals stay aligned (UTC + non-UTC); Meta spend still overlaid from hourly cost tables
+
+### Hermes / Combine KPI (Kelson)
+- **Combine / All campaigns × Hour** and lean Campaign breakdowns could show **NaN%** CR/ROI; rows now go through `formatMetricsRow` and refresh ROI after cost overlay
+- Opt-ins stay out of Conversions / Revenue on lean paths (same classifier as Dashboard)
+- `Etc/UTC` timezone preference normalizes to **UTC** for stats
+
+### Admin UI
+- Campaign list + Dashboard: fixed smashed overlapping table headers; **Columns** dropdown panels (list, Dashboard, Hermes)
+- **Clean** theme: sidebar footer User Guide / About were white-on-white — tokenized
+- Dashboard paints immediately with loader; KPI / period / chart fill via AJAX (`kuma-loader.gif`); Campaign Performance + campaign list stats use the same spinner
+
+### Upgrade notes
+- **Migration 118** (additive indexes only). Update Now / replace zip
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged in this build (no Deploy Worker required for these fixes)
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.51
 
 ## Changes in 1.1.5.51

@@ -81,6 +81,28 @@ class CampaignStatsV2Service
                         );
                     }
                 }
+                // UTC-aligned but summary incomplete/unreliable: lean COUNT(*) before fat joins.
+                if (!$filters->requiresScopedCost() && !$filters->hasTokenFilter()) {
+                    $lean = $this->queryLeanSummaryTotals(
+                        $campaignId,
+                        $utcRange['from'],
+                        $utcRange['to'],
+                        $filters
+                    );
+                    if ($lean !== null) {
+                        ReportingQueryCancel::throwIfAborted();
+                        return $this->buildSummaryFromTotals(
+                            $campaignId,
+                            $dateFrom,
+                            $dateTo,
+                            $timezone,
+                            $lean,
+                            'raw_clicks_cover',
+                            null,
+                            $campaign
+                        );
+                    }
+                }
             } else {
                 $source = TimezoneSummaryBlend::resolveSource($segments);
                 if ($source !== 'raw_clicks') {
@@ -2274,15 +2296,36 @@ class CampaignStatsV2Service
         string $timezoneOffset = '+00:00'
     ): ?array {
         [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
-        // Single-campaign: idx_campaign_ts (or offer composite under nest). Never force the
-        // shared ts cover — it walks every campaign in the date window.
-        $force = $parentPath !== []
-            ? $this->leanBreakdownForceIndex('offer', $parentPath)
-            : ClicksIndexHints::singleCampaignRangeForce($this->db);
         $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', []);
 
-        if ($hasExclusionFlag) {
+        // Prefer cover when we need exclude + lp_click + cost in one pass: those columns
+        // live on idx_clicks_ts_stats_cover. Putting exclude_from_stats on idx_campaign_ts
+        // forces fat row lookups (~8s / 75k) and breaks Offer proportional lean.
+        // Nest under offer keeps the offer composite (parent filter selectivity).
+        $useCoverTotals = $hasExclusionFlag && $parentPath === []
+            && ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER) !== '';
+        if ($parentPath !== []) {
+            $force = $this->leanBreakdownForceIndex('offer', $parentPath);
+        } elseif ($useCoverTotals) {
+            $force = ClicksIndexHints::multiCampaignCoverForce($this->db);
+        } else {
+            $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
+        }
+
+        if ($useCoverTotals) {
+            // Cover is index-only with exclude equality — no CASE on exclude needed.
+            $sql = "
+                SELECT COUNT(*) AS visitors,
+                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
+                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN 1 ELSE 0 END) AS direct_clicks,
+                       0 AS bot_clicks,
+                       COALESCE(SUM(cl.cost), 0) AS manual_cost
+                FROM clicks cl{$force}
+                WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?
+                  AND cl.exclude_from_stats = 0{$filterSql}{$parentSql}
+            ";
+        } elseif ($hasExclusionFlag) {
             $sql = "
                 SELECT SUM(CASE WHEN cl.exclude_from_stats = 0 THEN 1 ELSE 0 END) AS visitors,
                        SUM(CASE WHEN cl.exclude_from_stats = 0 AND cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
@@ -2316,8 +2359,10 @@ class CampaignStatsV2Service
         $stmt->close();
 
         $includedSql = $hasExclusionFlag ? ' AND cl.exclude_from_stats = 0' : '';
-        // Clicks-first: never drive from conversions (account-wide scan on large installs).
-        // Match Dashboard / daily summary: opt-ins are not Conversions or Revenue.
+        // Drive from conversions (idx_ts) then filter to this campaign's click window.
+        // Clicks-first + cover/campaign_ts was ~8s / 75k (PK lookup per click); conv-first
+        // is ~0.5s for the same window. Keep cl.ts as attribution; widen cv.ts for delayed
+        // postbacks so idx_ts still bounds the scan.
         $convCount = ConversionStatsClassifier::conversionCountCaseSql('cv.event_key', $this->db);
         $optCount = ConversionStatsClassifier::optinCountCaseSql('cv.event_key');
         $revCase = ConversionStatsClassifier::conversionRevenueCaseSql(
@@ -2325,20 +2370,25 @@ class CampaignStatsV2Service
             $this->conversionAmountSql('cv'),
             $this->db
         );
+        $cvTo = gmdate('Y-m-d H:i:s', strtotime($utcTo . ' UTC') + 14 * 86400);
+        $convForce = $this->conversionsTsForceIndex();
         $convSql = "
             SELECT COALESCE(SUM({$convCount}), 0) AS conversions,
                    COALESCE(SUM({$optCount}), 0) AS optins,
                    COALESCE(SUM({$revCase}), 0) AS revenue
-            FROM clicks cl{$force}
-            INNER JOIN conversions cv ON cv.click_id = cl.click_id
-            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}{$parentSql}
+            FROM conversions cv{$convForce}
+            INNER JOIN clicks cl ON cl.click_id = cv.click_id
+            WHERE cv.ts >= ? AND cv.ts <= ?
+              AND cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}{$parentSql}
         ";
         $conversions = 0;
         $optins = 0;
         $revenue = 0.0;
+        $convTypes = 'ssiss' . $filterTypes . $parentTypes;
+        $convParams = array_merge([$utcFrom, $cvTo, $campaignId, $utcFrom, $utcTo], $filterParams, $parentParams);
         $convStmt = $this->db->prepare($convSql);
         if ($convStmt !== false) {
-            $convStmt->bind_param($types, ...$params);
+            $convStmt->bind_param($convTypes, ...$convParams);
             $convStmt->execute();
             $convRow = $convStmt->get_result()->fetch_assoc() ?: [];
             $convStmt->close();
@@ -2387,36 +2437,47 @@ class CampaignStatsV2Service
         // Other indexes omit that column; only add it when the window has exclusions.
         $includedSql = $this->leanIncludedExclusionSql($force, $campaignId, $utcFrom, $utcTo);
 
-        $selectLabel = $labelExpr !== null ? ", {$labelExpr} AS group_label" : ', NULL AS group_label';
-        $joinOffer = ($groupBy === 'offer') ? 'LEFT JOIN offers o ON o.id = cl.offer_id' : '';
-        $joinLp = ($groupBy === 'landing') ? 'LEFT JOIN landing_pages lp ON lp.id = cl.landing_page_id' : '';
-        $groupBySql = $groupExpr . ($labelExpr !== null ? ", {$labelExpr}" : '');
+        $dim = CampaignStatsExpressions::unwrapDimensionKey($groupBy);
+        // ALL lean breakdown dims use COUNT(*) + proportional campaign totals.
+        // SUM(lp_click)/SUM(cost) on idx_campaign_ts forces fat row lookups (~8s/75k) and
+        // a second clicks→conversions join doubles that past max_statement_time (Hermes
+        // "Couldn't load breakdown"). Cover/offer/time indexes stay index-only for COUNT(*);
+        // lp/cost/conv come from queryLeanSummaryTotals (cover + conv-first).
+        $indexOnlyCounts = true;
+        $skipLabelJoin = in_array($dim, ['offer', 'landing'], true);
+
+        $selectLabel = ($labelExpr !== null && !$skipLabelJoin)
+            ? ", {$labelExpr} AS group_label"
+            : ', NULL AS group_label';
+        $joinOffer = ($groupBy === 'offer' && !$skipLabelJoin)
+            ? 'LEFT JOIN offers o ON o.id = cl.offer_id'
+            : '';
+        $joinLp = ($groupBy === 'landing' && !$skipLabelJoin)
+            ? 'LEFT JOIN landing_pages lp ON lp.id = cl.landing_page_id'
+            : '';
+        $groupBySql = $skipLabelJoin
+            ? $groupExpr
+            : ($groupExpr . ($labelExpr !== null ? ", {$labelExpr}" : ''));
 
         [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
         // Do not let clickFilterSql inject exclude_from_stats — leanIncludedExclusionSql
         // owns that predicate (cover always; other indexes only when exclusions exist).
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $filterKeys, false);
 
-        $dim = CampaignStatsExpressions::unwrapDimensionKey($groupBy);
-        // Meta generated-column dims: COUNT(*) stays index-only. Offer/landing → token nests
-        // (e.g. Creative ID) cannot use token-daily pre-agg; same COUNT(*) + proportional
-        // metrics avoids fat SUM(lp/cost) + conversions JSON GROUP BY on expand.
-        $indexOnlyCounts = in_array($dim, ['adset_name', 'ad_name', 'adset_id', 'ad_id'], true)
-            || $this->isTokenUnderOfferOrLandingNest($groupBy, $parentPath);
-        // Dimension indexes for Meta tokens omit lp_click/cost — aggregating those columns
-        // forces fat extra_json row reads (~12s / 50k). COUNT(*) stays index-only; Meta
-        // spend is overlaid after; lp/direct come from parent-scoped (or campaign) cover ratio.
-        if ($indexOnlyCounts) {
+        // Landing L0 on cover: landing_page_id is in idx_clicks_ts_stats_cover — real
+        // lp/cost aggregates stay index-only (more accurate than visitor-share).
+        $coverDimMetrics = $dim === 'landing' && $parentPath === []
+            && str_contains($force, ClicksIndexHints::TS_STATS_COVER);
+
+        if ($coverDimMetrics) {
             $sql = "
                 SELECT {$groupExpr} AS group_key
                        {$selectLabel},
                        COUNT(*) AS clicks,
-                       0 AS lp_clicks,
-                       0 AS direct_clicks,
-                       0 AS manual_cost
+                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
+                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN 1 ELSE 0 END) AS direct_clicks,
+                       COALESCE(SUM(cl.cost), 0) AS manual_cost
                 FROM clicks cl{$force}
-                {$joinOffer}
-                {$joinLp}
                 WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}
                 {$parentSql}
                 GROUP BY {$groupBySql}
@@ -2426,9 +2487,9 @@ class CampaignStatsV2Service
                 SELECT {$groupExpr} AS group_key
                        {$selectLabel},
                        COUNT(*) AS clicks,
-                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
-                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN 1 ELSE 0 END) AS direct_clicks,
-                       COALESCE(SUM(cl.cost), 0) AS manual_cost
+                       0 AS lp_clicks,
+                       0 AS direct_clicks,
+                       0 AS manual_cost
                 FROM clicks cl{$force}
                 {$joinOffer}
                 {$joinLp}
@@ -2464,8 +2525,14 @@ class CampaignStatsV2Service
         }
         $stmt->close();
 
-        if ($indexOnlyCounts && $byKey !== []) {
-            // Skip clicks⋈conversions GROUP BY token/JSON (forces fat-row reads).
+        if ($skipLabelJoin && $dim === 'offer' && $byKey !== []) {
+            $this->attachOfferLabelsToBreakdownKeys($byKey);
+        }
+        if ($skipLabelJoin && $dim === 'landing' && $byKey !== []) {
+            $this->attachLandingLabelsToBreakdownKeys($byKey);
+        }
+
+        if ($byKey !== []) {
             // Nest expands must scope totals to the offer/landing parent — campaign-wide
             // share would mis-allocate lp/conv under a single offer.
             $shareParentPath = $this->parentPathIsOnlyOfferOrLanding($parentPath) ? $parentPath : [];
@@ -2477,7 +2544,7 @@ class CampaignStatsV2Service
                 $shareParentPath,
                 $timezoneOffset
             );
-            if ($scopedTotals !== null) {
+            if ($scopedTotals !== null && !$coverDimMetrics) {
                 $visitorSum = 0;
                 foreach ($byKey as $row) {
                     $visitorSum += (int) $row['clicks'];
@@ -2486,60 +2553,50 @@ class CampaignStatsV2Service
                     $lpTotal = (int) $scopedTotals['lp_clicks'];
                     $directTotal = (int) $scopedTotals['direct_clicks'];
                     $manualTotal = (float) $scopedTotals['manual_cost'];
-                    $convTotal = (int) $scopedTotals['conversions'];
-                    $revTotal = (float) $scopedTotals['revenue'];
                     foreach ($byKey as &$row) {
                         $share = $row['clicks'] / $visitorSum;
                         $row['lp_clicks'] = (int) round($lpTotal * $share);
                         $row['direct_clicks'] = (int) round($directTotal * $share);
                         $row['manual_cost'] = round($manualTotal * $share, 4);
+                    }
+                    unset($row);
+                }
+            }
+
+            // Real per-bucket conversions when the group key is not JSON (conv-first ~0.5s).
+            // JSON token dims stay on visitor-share to avoid extra_json scans.
+            $usesJson = str_contains($groupExpr, 'JSON_EXTRACT') || str_contains($groupExpr, 'extra_json');
+            if (!$usesJson) {
+                $this->attachLeanConversionBreakdownByGroup(
+                    $byKey,
+                    $groupExpr,
+                    $campaignId,
+                    $utcFrom,
+                    $utcTo,
+                    $force,
+                    $includedSql,
+                    $filterSql,
+                    $filterTypes,
+                    $filterParams,
+                    $parentSql,
+                    $parentTypes,
+                    $parentParams
+                );
+            } elseif ($scopedTotals !== null) {
+                $visitorSum = 0;
+                foreach ($byKey as $row) {
+                    $visitorSum += (int) $row['clicks'];
+                }
+                if ($visitorSum > 0) {
+                    $convTotal = (int) $scopedTotals['conversions'];
+                    $revTotal = (float) $scopedTotals['revenue'];
+                    foreach ($byKey as &$row) {
+                        $share = $row['clicks'] / $visitorSum;
                         $row['conversions'] = (int) round($convTotal * $share);
                         $row['revenue'] = round($revTotal * $share, 4);
                     }
                     unset($row);
                 }
-            }
-        } else {
-            // Clicks-first: STRAIGHT_JOIN from conversions walked the entire conversions table.
-            $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
-            $convSql = "
-                SELECT {$groupExpr} AS group_key,
-                       COUNT(*) AS conversions,
-                       COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
-                FROM clicks cl{$force}
-                INNER JOIN conversions cv ON cv.click_id = cl.click_id
-                {$joinOffer}
-                {$joinLp}
-                WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}
-                {$parentSql}
-                  AND {$convWhere}
-                GROUP BY {$groupExpr}
-            ";
-            $convStmt = $this->db->prepare($convSql);
-            if ($convStmt !== false) {
-                $convStmt->bind_param($types, ...$params);
-                $convStmt->execute();
-                $convRes = $convStmt->get_result();
-                while ($row = $convRes->fetch_assoc()) {
-                    $key = (string) ($row['group_key'] ?? 'N/A');
-                    if (!isset($byKey[$key])) {
-                        $byKey[$key] = [
-                            'group_key' => $key,
-                            'group_label' => null,
-                            'clicks' => 0,
-                            'lp_clicks' => 0,
-                            'direct_clicks' => 0,
-                            'conversions' => 0,
-                            'manual_cost' => 0.0,
-                            'fb_cost' => 0.0,
-                            'ga_cost' => 0.0,
-                            'revenue' => 0.0,
-                        ];
-                    }
-                    $byKey[$key]['conversions'] = (int) ($row['conversions'] ?? 0);
-                    $byKey[$key]['revenue'] = (float) ($row['revenue'] ?? 0);
-                }
-                $convStmt->close();
             }
         }
 
@@ -2751,7 +2808,10 @@ class CampaignStatsV2Service
         if (array_key_exists($key, $memo)) {
             return $memo[$key];
         }
-        $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
+        // Cover leads with exclude_from_stats — EXISTS for =1 stays index-only.
+        // campaign_ts + exclude=1 forces fat row lookups (full day scan when no bots).
+        $cover = ClicksIndexHints::multiCampaignCoverForce($this->db);
+        $force = $cover !== '' ? $cover : ClicksIndexHints::singleCampaignRangeForce($this->db);
         $stmt = $this->db->prepare(
             "SELECT 1 FROM clicks cl{$force}
              WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ? AND cl.exclude_from_stats = 1
@@ -2795,6 +2855,144 @@ class CampaignStatsV2Service
     }
 
     /**
+     * Per-bucket conversions/revenue via conversions-first join (idx_ts), keyed by $groupExpr.
+     * Attribution stays on click ts; cv.ts window is widened for delayed postbacks.
+     *
+     * @param array<string, array<string, mixed>> $byKey
+     * @param list<mixed> $filterParams
+     * @param list<mixed> $parentParams
+     */
+    private function attachLeanConversionBreakdownByGroup(
+        array &$byKey,
+        string $groupExpr,
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        string $force,
+        string $includedSql,
+        string $filterSql,
+        string $filterTypes,
+        array $filterParams,
+        string $parentSql,
+        string $parentTypes,
+        array $parentParams
+    ): void {
+        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        $cvTo = gmdate('Y-m-d H:i:s', strtotime($utcTo . ' UTC') + 14 * 86400);
+        $convForce = $this->conversionsTsForceIndex();
+        $sql = "
+            SELECT {$groupExpr} AS group_key,
+                   COUNT(*) AS conversions,
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
+            FROM conversions cv{$convForce}
+            INNER JOIN clicks cl ON cl.click_id = cv.click_id
+            WHERE cv.ts >= ? AND cv.ts <= ?
+              AND cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}
+              {$parentSql}
+              AND {$convWhere}
+            GROUP BY {$groupExpr}
+        ";
+        $types = 'ssiss' . $filterTypes . $parentTypes;
+        $params = array_merge([$utcFrom, $cvTo, $campaignId, $utcFrom, $utcTo], $filterParams, $parentParams);
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return;
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        while ($row = $res->fetch_assoc()) {
+            $key = (string) ($row['group_key'] ?? 'N/A');
+            if (!isset($byKey[$key])) {
+                continue;
+            }
+            $byKey[$key]['conversions'] = (int) ($row['conversions'] ?? 0);
+            $byKey[$key]['revenue'] = (float) ($row['revenue'] ?? 0);
+        }
+        $stmt->close();
+    }
+
+    /**
+     * Optional FORCE INDEX (idx_ts) on conversions when present.
+     */
+    private function conversionsTsForceIndex(): string
+    {
+        static $force = null;
+        if ($force !== null) {
+            return $force;
+        }
+        $stmt = $this->db->prepare(
+            "SELECT 1 FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'conversions' AND INDEX_NAME = 'idx_ts'
+             LIMIT 1"
+        );
+        if ($stmt === false) {
+            return $force = '';
+        }
+        $stmt->execute();
+        $ok = $stmt->get_result()->fetch_assoc() !== null;
+        $stmt->close();
+
+        return $force = $ok ? ' FORCE INDEX (idx_ts)' : '';
+    }
+
+    /**
+     * Resolve offer names after an index-only GROUP BY offer_id (no JOIN offers in the scan).
+     *
+     * @param array<string, array<string, mixed>> $byKey
+     */
+    private function attachOfferLabelsToBreakdownKeys(array &$byKey): void
+    {
+        $this->attachIdTableLabelsToBreakdownKeys($byKey, 'offers');
+    }
+
+    /**
+     * Resolve landing page names after cover/index-only GROUP BY landing_page_id.
+     *
+     * @param array<string, array<string, mixed>> $byKey
+     */
+    private function attachLandingLabelsToBreakdownKeys(array &$byKey): void
+    {
+        $this->attachIdTableLabelsToBreakdownKeys($byKey, 'landing_pages');
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $byKey
+     */
+    private function attachIdTableLabelsToBreakdownKeys(array &$byKey, string $table): void
+    {
+        if (!in_array($table, ['offers', 'landing_pages'], true)) {
+            return;
+        }
+        $ids = [];
+        foreach (array_keys($byKey) as $key) {
+            if ($key !== 'N/A' && ctype_digit((string) $key)) {
+                $ids[] = (int) $key;
+            }
+        }
+        $ids = array_values(array_unique($ids));
+        if ($ids === []) {
+            return;
+        }
+        // Int-only IN list (no user input) — avoids mysqli bind_param spread edge cases.
+        $in = implode(',', $ids);
+        $res = $this->db->query("SELECT id, name FROM {$table} WHERE id IN ({$in})");
+        if ($res === false) {
+            return;
+        }
+        $names = [];
+        while ($row = $res->fetch_assoc()) {
+            $names[(string) (int) $row['id']] = (string) ($row['name'] ?? '');
+        }
+        foreach ($byKey as $key => &$row) {
+            if (isset($names[$key]) && $names[$key] !== '') {
+                $row['group_label'] = $names[$key];
+            }
+        }
+        unset($row);
+    }
+
+    /**
      * @param list<array{dimension: string, value: string}> $parentPath
      */
     private function leanBreakdownForceIndex(string $groupBy, array $parentPath = []): string
@@ -2828,14 +3026,30 @@ class CampaignStatsV2Service
             $index = match ($dim) {
                 // Offer L0: campaign+ts+offer composite when present.
                 'offer' => ClicksIndexHints::CAMPAIGN_TS_OFFER,
+                // Landing L0: cover includes landing_page_id + lp_click + cost (index-only).
+                // Prefer cover over campaign_ts (which forces row lookups for landing_page_id).
+                'landing' => ClicksIndexHints::TS_STATS_COVER,
                 'adset_name' => 'idx_clicks_campaign_ts_adset_name_value',
                 'ad_name' => 'idx_clicks_campaign_ts_ad_name_value',
-                // Time dims, landing, geo/device, and token fallbacks (zone/creative when
-                // pre-agg misses): never force the shared ts cover — it walks every
-                // campaign in the date window (Hour L0 30–60s class of bug).
-                'landing', 'date', 'hour', 'week', 'day_of_week',
-                'browser', 'browser_version', 'os', 'os_version', 'device', 'device_brand', 'device_model',
-                'language', 'isp', 'connection_type', 'country', 'region', 'city', 'ip' => ClicksIndexHints::CAMPAIGN_TS,
+                'ad_id' => 'idx_clicks_campaign_ts_ad_id',
+                'adset_id' => 'idx_clicks_campaign_ts_adset_id',
+                'isp' => 'idx_clicks_campaign_isp',
+                'connection_type' => 'idx_clicks_campaign_connection_type',
+                'language' => 'idx_clicks_campaign_language',
+                'country' => 'idx_clicks_campaign_ts_country',
+                'region' => 'idx_clicks_campaign_ts_region',
+                'city' => 'idx_clicks_campaign_ts_city',
+                'device' => 'idx_clicks_campaign_ts_device',
+                'device_brand' => 'idx_clicks_campaign_ts_device_brand',
+                'device_model' => 'idx_clicks_campaign_ts_device_model',
+                'os' => 'idx_clicks_campaign_ts_os',
+                'os_version' => 'idx_clicks_campaign_ts_os_version',
+                'browser' => 'idx_clicks_campaign_ts_browser',
+                'browser_version' => 'idx_clicks_campaign_ts_browser_version',
+                // Time dims: campaign_ts — COUNT(*) on ts expressions stays Using index.
+                // Never force shared cover for Hour L0 (walks all campaigns).
+                // ip / JSON tokens: no safe covering index (high cardinality / extra_json).
+                'date', 'hour', 'week', 'day_of_week', 'ip' => ClicksIndexHints::CAMPAIGN_TS,
                 default => ClicksIndexHints::CAMPAIGN_TS,
             };
         }

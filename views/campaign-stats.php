@@ -319,34 +319,37 @@ $statsJsVer = file_exists($statsJsPath) ? (string)filemtime($statsJsPath) : '1';
         <div class="card stats-v2-table-card">
             <div class="stats-v2-table-toolbar">
                 <button type="button" class="btn btn-sm btn-secondary" id="stats-v2-export-csv">Export CSV</button>
-                <button type="button" class="btn btn-sm btn-secondary" id="stats-v2-customize-columns">Customize Columns</button>
-            </div>
-            <div id="stats-v2-column-picker" class="stats-v2-column-picker hidden">
-                <label><input type="checkbox" class="col-toggle" data-col="visitors" checked> Visitors</label>
-                <label><input type="checkbox" class="col-toggle" data-col="lp_only"> LP clicks</label>
-                <label><input type="checkbox" class="col-toggle" data-col="lp_clicks" checked> Clicks</label>
-                <label><input type="checkbox" class="col-toggle" data-col="ctr" checked> CTR</label>
-                <label><input type="checkbox" class="col-toggle" data-col="cpc"> CPC</label>
-                <label><input type="checkbox" class="col-toggle" data-col="cpm"> CPM</label>
-                <label><input type="checkbox" class="col-toggle" data-col="ecpm"> eCPM</label>
-                <label><input type="checkbox" class="col-toggle" data-col="epc"> EPC</label>
-                <label><input type="checkbox" class="col-toggle" data-col="conversions" checked> Conversions</label>
-                <label><input type="checkbox" class="col-toggle" data-col="optins" checked> Opt-ins</label>
-                <label><input type="checkbox" class="col-toggle" data-col="cr" checked> CR</label>
-                <label><input type="checkbox" class="col-toggle" data-col="cost" checked> Cost</label>
-                <label><input type="checkbox" class="col-toggle" data-col="revenue" checked> Revenue</label>
-                <label><input type="checkbox" class="col-toggle" data-col="profit" checked> Profit</label>
-                <label><input type="checkbox" class="col-toggle" data-col="roi" checked> ROI</label>
-                <label><input type="checkbox" class="col-toggle" data-col="bot_pct" checked> Bot %</label>
-                <label><input type="checkbox" class="col-toggle" data-col="bot_clicks"> Bots</label>
-                <span class="stats-v2-col-note">Meta columns stay off until you check them. Numbers show on mapped Ad and Ad set rows.</span>
-                <label><input type="checkbox" class="col-toggle" data-col="meta_impressions"> Meta impressions</label>
-                <label><input type="checkbox" class="col-toggle" data-col="meta_reach"> Meta reach</label>
-                <label><input type="checkbox" class="col-toggle" data-col="meta_clicks"> Meta clicks</label>
-                <label><input type="checkbox" class="col-toggle" data-col="meta_ctr"> Meta CTR</label>
-                <label><input type="checkbox" class="col-toggle" data-col="meta_cpc"> Meta CPC</label>
-                <label><input type="checkbox" class="col-toggle" data-col="meta_cpm"> Meta CPM</label>
-                <label><input type="checkbox" class="col-toggle" data-col="meta_spend"> Meta spend</label>
+                <div class="kuma-column-picker-wrap">
+                    <button type="button" class="btn btn-sm btn-secondary" id="stats-v2-customize-columns" aria-expanded="false" aria-controls="stats-v2-column-picker">Columns</button>
+                    <div id="stats-v2-column-picker" class="stats-v2-column-picker kuma-column-picker hidden" role="dialog" aria-label="Choose columns" hidden>
+                        <p class="kuma-column-picker-hint">Toggle columns. Use arrows to reorder.</p>
+                        <label><input type="checkbox" class="col-toggle" data-col="visitors" checked> Visitors</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="lp_only"> LP clicks</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="lp_clicks" checked> Clicks</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="ctr" checked> CTR</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="cpc"> CPC</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="cpm"> CPM</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="ecpm"> eCPM</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="epc"> EPC</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="conversions" checked> Conversions</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="optins" checked> Opt-ins</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="cr" checked> CR</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="cost" checked> Cost</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="revenue" checked> Revenue</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="profit" checked> Profit</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="roi" checked> ROI</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="bot_pct" checked> Bot %</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="bot_clicks"> Bots</label>
+                        <span class="stats-v2-col-note">Meta columns stay off until you check them. Numbers show on mapped Ad and Ad set rows.</span>
+                        <label><input type="checkbox" class="col-toggle" data-col="meta_impressions"> Meta impressions</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="meta_reach"> Meta reach</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="meta_clicks"> Meta clicks</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="meta_ctr"> Meta CTR</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="meta_cpc"> Meta CPC</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="meta_cpm"> Meta CPM</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="meta_spend"> Meta spend</label>
+                    </div>
+                </div>
             </div>
             <p id="stats-v2-meta-controls-note" class="stats-v2-meta-note" hidden>Pause and Activate change the whole ad or ad set in Meta, including traffic that is not in this row.</p>
             <div id="stats-v2-breakdown-message" class="stats-v2-message"></div>

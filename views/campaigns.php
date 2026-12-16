@@ -1643,10 +1643,49 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         <?php endif; ?>
                     </span>
                 </div>
+                <?php
+                $kumaLoaderUrl = rtrim(ASSETS_BASE_URL, '/') . '/assets/images/kuma-loader.gif';
+                ?>
+                <style>
+                .kuma-loader {
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 8px;
+                    padding: 12px 16px;
+                    text-align: center;
+                    color: #777;
+                    font-size: 13px;
+                }
+                .kuma-loader img {
+                    display: block;
+                    width: 48px;
+                    height: 48px;
+                    object-fit: contain;
+                }
+                .kuma-loader--inline {
+                    flex-direction: row;
+                    justify-content: flex-start;
+                    padding: 8px 0 12px;
+                    gap: 10px;
+                }
+                .kuma-loader--inline img {
+                    width: 36px;
+                    height: 36px;
+                }
+                .campaign-list-stats-loading .cl-stat,
+                .campaign-list-stats-loading .cl-group-stat {
+                    opacity: 0.4;
+                }
+                </style>
                 <?php if ($statsPreloaded): ?>
                 <div id="campaign-list-stats-status" style="display:none;"></div>
                 <?php else: ?>
-                <div id="campaign-list-stats-status" style="font-size:12px; color:#888; margin-bottom:8px;">Loading performance stats…</div>
+                <div id="campaign-list-stats-status" class="kuma-loader kuma-loader--inline" role="status" aria-live="polite">
+                    <img src="<?= htmlspecialchars($kumaLoaderUrl) ?>" alt="" width="36" height="36">
+                    <div class="kuma-loader-label">Loading performance stats…</div>
+                </div>
                 <?php endif; ?>
                 <!-- Search and Filter Bar (server-side across all campaigns) -->
                 <div style="margin-bottom: 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
@@ -1664,7 +1703,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                     <?php endif; ?>
                 </div>
                 <!-- Desktop Table View (hidden on mobile) -->
-                <div class="table-wrapper desktop-only" data-campaign-list-stats-url="<?= htmlspecialchars($campaignListStatsApiUrl) ?>">
+                <div class="table-wrapper desktop-only<?= $statsPreloaded ? '' : ' campaign-list-stats-loading' ?>" data-campaign-list-stats-url="<?= htmlspecialchars($campaignListStatsApiUrl) ?>">
                     <?php
                     // Function to render campaign row
                     function renderCampaignRow($camp, $indent = false, $trafficSources = [], $groupId = null) {
@@ -1865,14 +1904,18 @@ if ($editCampaign && isset($editCampaign['id'])) {
                     ?>
                     
                 <style>
+                    /* Scroll instead of crushing headers into each other */
                     .table-wrapper.desktop-only[data-campaign-list-stats-url] {
-                        overflow-x: hidden;
+                        overflow-x: auto;
                         max-width: 100%;
+                        -webkit-overflow-scrolling: touch;
                     }
                     .campaigns-table {
-                        table-layout: fixed;
-                        width: 100%;
-                        max-width: 100%;
+                        table-layout: auto;
+                        width: max-content;
+                        min-width: 100%;
+                        border-collapse: separate;
+                        border-spacing: 0;
                     }
                     .campaigns-table th,
                     .campaigns-table td {
@@ -1881,7 +1924,9 @@ if ($editCampaign && isset($editCampaign['id'])) {
                     .campaigns-table thead th {
                         vertical-align: middle;
                         line-height: 1.3;
-                        /* keep default .table th font-size (sm), do not shrink */
+                        white-space: nowrap;
+                        padding-left: 10px;
+                        padding-right: 10px;
                     }
                     .campaigns-table .sortable-col {
                         cursor: pointer;
@@ -1892,35 +1937,41 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         background: rgba(255, 255, 255, 0.12);
                     }
                     .campaigns-table .sort-indicator {
-                        margin-left: 3px;
+                        margin-left: 4px;
                         opacity: 0.85;
                         font-size: 0.85em;
+                        display: inline-block;
                     }
-                    /* Balanced % widths so Name isn't greedy and Actions stay on-screen */
+                    /* Min-widths so label + sort chevron never collide */
                     .campaigns-table col.col-name,
                     .campaigns-table th.col-name,
                     .campaigns-table td.col-name {
-                        width: 20%;
+                        min-width: 180px;
+                        width: 220px;
                     }
                     .campaigns-table col.col-source,
                     .campaigns-table th.col-source,
                     .campaigns-table td.col-source {
-                        width: 9%;
+                        min-width: 100px;
+                        width: 110px;
                     }
                     .campaigns-table col.col-flow,
                     .campaigns-table th.col-flow,
                     .campaigns-table td.col-flow {
-                        width: 7%;
+                        min-width: 72px;
+                        width: 80px;
                     }
                     .campaigns-table col.col-status,
                     .campaigns-table th.col-status,
                     .campaigns-table td.col-status {
-                        width: 8%;
+                        min-width: 88px;
+                        width: 96px;
                     }
                     .campaigns-table col.col-num,
                     .campaigns-table th.col-num,
                     .campaigns-table td.col-num {
-                        width: 6%;
+                        min-width: 80px;
+                        width: 88px;
                     }
                     .campaigns-table th.col-num,
                     .campaigns-table td.col-num {
@@ -1930,7 +1981,8 @@ if ($editCampaign && isset($editCampaign['id'])) {
                     .campaigns-table col.col-money,
                     .campaigns-table th.col-money,
                     .campaigns-table td.col-money {
-                        width: 7%;
+                        min-width: 100px;
+                        width: 108px;
                     }
                     .campaigns-table th.col-money,
                     .campaigns-table td.col-money {
@@ -1940,7 +1992,8 @@ if ($editCampaign && isset($editCampaign['id'])) {
                     .campaigns-table col.col-roi,
                     .campaigns-table th.col-roi,
                     .campaigns-table td.col-roi {
-                        width: 6%;
+                        min-width: 72px;
+                        width: 80px;
                     }
                     .campaigns-table th.col-roi,
                     .campaigns-table td.col-roi {
@@ -1950,12 +2003,14 @@ if ($editCampaign && isset($editCampaign['id'])) {
                     .campaigns-table col.col-actions,
                     .campaigns-table th.col-actions,
                     .campaigns-table td.col-actions {
-                        width: 18%;
+                        min-width: 236px;
+                        width: 236px;
                     }
                     .campaigns-table th.col-actions,
                     .campaigns-table td.col-actions {
                         padding-left: 8px;
                         padding-right: 12px;
+                        text-align: right;
                     }
                     .campaigns-table td.col-name strong {
                         word-break: break-word;
@@ -1964,6 +2019,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         white-space: nowrap;
                         overflow: hidden;
                         text-overflow: ellipsis;
+                        max-width: 140px;
                     }
                     .campaign-actions {
                         display: flex;
@@ -2136,7 +2192,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                 </div>
                 
                 <!-- Mobile Card View (hidden on desktop) -->
-                <div class="mobile-campaign-cards mobile-only">
+                <div class="mobile-campaign-cards mobile-only<?= $statsPreloaded ? '' : ' campaign-list-stats-loading' ?>">
                     <?php
                     // Render grouped campaigns as mobile cards
                     foreach ($groupedCampaigns as $groupName => $groupCampaigns):
@@ -2503,6 +2559,19 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         var url = wrap.getAttribute('data-campaign-list-stats-url');
                         if (!url) return;
 
+                        // Dim mobile metric cells too while AJAX fills in.
+                        document.querySelectorAll('.mobile-only').forEach(function(el) {
+                            el.classList.add('campaign-list-stats-loading');
+                        });
+
+                        function clearStatsLoading() {
+                            wrap.classList.remove('campaign-list-stats-loading');
+                            document.querySelectorAll('.campaign-list-stats-loading').forEach(function(el) {
+                                el.classList.remove('campaign-list-stats-loading');
+                            });
+                            if (statusEl) statusEl.style.display = 'none';
+                        }
+
                         function fmtMoney(n) {
                             n = Number(n) || 0;
                             return '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -2647,20 +2716,32 @@ if ($editCampaign && isset($editCampaign['id'])) {
                             .then(function(result) {
                                 var data = result.data;
                                 if (!data || !data.ok || !data.stats) {
-                                    if (statusEl) statusEl.textContent = (data && data.error) ? data.error : 'Could not load performance stats.';
+                                    clearStatsLoading();
+                                    if (statusEl) {
+                                        statusEl.style.display = 'block';
+                                        statusEl.className = '';
+                                        statusEl.style.cssText = 'font-size:12px;color:#c62828;margin-bottom:8px;';
+                                        statusEl.textContent = (data && data.error) ? data.error : 'Could not load performance stats.';
+                                    }
                                     return;
                                 }
                                 Object.keys(data.stats).forEach(function(id) {
                                     applyCampaignStats(id, data.stats[id]);
                                 });
                                 refreshGroupTotals();
-                                if (statusEl) statusEl.style.display = 'none';
+                                clearStatsLoading();
                             })
                             .catch(function(err) {
                                 if (err && (err.name === 'AbortError' || err.code === 20)) {
                                     return;
                                 }
-                                if (statusEl) statusEl.textContent = 'Could not load performance stats.';
+                                clearStatsLoading();
+                                if (statusEl) {
+                                    statusEl.style.display = 'block';
+                                    statusEl.className = '';
+                                    statusEl.style.cssText = 'font-size:12px;color:#c62828;margin-bottom:8px;';
+                                    statusEl.textContent = 'Could not load performance stats.';
+                                }
                             });
                     })();
 

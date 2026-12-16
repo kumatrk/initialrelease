@@ -247,10 +247,9 @@
         width: 100%;
     }
 
-    .stats-v2-column-picker {
-        flex-direction: column;
-        gap: 8px;
-        padding: 8px 12px 12px;
+    .stats-v2-column-picker.kuma-column-picker {
+        /* Keep dropdown panel behavior on small screens; avoid full-width strip */
+        max-width: min(280px, calc(100vw - 24px));
     }
 
     .stats-v2-table-scroll {

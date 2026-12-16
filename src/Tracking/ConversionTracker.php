@@ -345,7 +345,7 @@ class ConversionTracker
                 $funnelRev = $revenueUsd !== null
                     ? (float) $revenueUsd
                     : ($payout !== null ? (float) $payout : ($value !== null ? (float) $value : 0.0));
-                (new FunnelPathTracker($this->db))->recordConversion($clickId, $funnelRev);
+                (new FunnelPathTracker($this->db))->recordConversion($clickId, $funnelRev, $eventKey);
             }
         } else {
             error_log('ConversionTracker: INSERT failed: ' . $stmt->error);

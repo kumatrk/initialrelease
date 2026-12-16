@@ -252,7 +252,11 @@
         }
     };
 
-    const fmtPct = (n) => Number(n).toFixed(2) + '%';
+    const fmtPct = (n) => {
+        const num = Number(n);
+        if (!Number.isFinite(num)) return '—';
+        return num.toFixed(2) + '%';
+    };
 
     const KPI_SVGS = {
         visitors: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
@@ -4523,8 +4527,29 @@
         }
     });
 
-    document.getElementById('stats-v2-customize-columns')?.addEventListener('click', () => {
-        document.getElementById('stats-v2-column-picker')?.classList.toggle('hidden');
+    function setStatsColumnPickerOpen(open) {
+        const picker = document.getElementById('stats-v2-column-picker');
+        const toggle = document.getElementById('stats-v2-customize-columns');
+        if (!picker) return;
+        if (open) {
+            picker.classList.remove('hidden');
+            picker.classList.add('is-open');
+            picker.removeAttribute('hidden');
+            if (toggle) toggle.setAttribute('aria-expanded', 'true');
+            syncColumnPicker();
+        } else {
+            picker.classList.add('hidden');
+            picker.classList.remove('is-open');
+            picker.setAttribute('hidden', '');
+            if (toggle) toggle.setAttribute('aria-expanded', 'false');
+        }
+    }
+
+    document.getElementById('stats-v2-customize-columns')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const picker = document.getElementById('stats-v2-column-picker');
+        const open = !picker || picker.classList.contains('hidden') || picker.hasAttribute('hidden');
+        setStatsColumnPickerOpen(open);
     });
 
     document.querySelectorAll('.col-toggle').forEach((cb) => {
@@ -4548,11 +4573,22 @@
     });
 
     document.getElementById('stats-v2-column-picker')?.addEventListener('click', (e) => {
+        e.stopPropagation();
         const btn = e.target.closest('.col-move');
         if (!btn) return;
         e.preventDefault();
         const col = btn.closest('label')?.querySelector('.col-toggle')?.dataset.col;
         moveVisibleColumn(col, Number(btn.dataset.dir));
+    });
+
+    document.addEventListener('click', () => {
+        const picker = document.getElementById('stats-v2-column-picker');
+        if (picker && !picker.classList.contains('hidden')) setStatsColumnPickerOpen(false);
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const picker = document.getElementById('stats-v2-column-picker');
+        if (picker && !picker.classList.contains('hidden')) setStatsColumnPickerOpen(false);
     });
 
     document.getElementById('stats-v2-export-csv')?.addEventListener('click', exportBreakdownCsv);

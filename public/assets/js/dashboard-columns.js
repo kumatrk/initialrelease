@@ -105,6 +105,7 @@
             if (head.querySelector('th[data-col="' + col + '"]')) return;
             var th = document.createElement('th');
             th.setAttribute('data-col', col);
+            th.className = metricThClass(col);
             th.textContent = LABELS[col];
             var actions = head.querySelector('th[data-col="actions"]');
             head.insertBefore(th, actions);
@@ -124,6 +125,11 @@
                 tr.insertBefore(td, actions);
             });
         });
+    }
+
+    function metricThClass(col) {
+        if (col === 'cost' || col === 'revenue' || col === 'profit') return 'col-money';
+        return 'col-metric';
     }
 
     function apply(root, skipPicker) {
@@ -202,18 +208,39 @@
         apply(document.getElementById('dashboard-campaigns-content'));
     }
 
+    function setPickerOpen(open) {
+        var picker = document.getElementById('dashboard-column-picker');
+        var toggle = document.getElementById('dashboard-customize-columns');
+        if (!picker) return;
+        if (open) {
+            picker.removeAttribute('hidden');
+            picker.classList.add('is-open');
+            if (toggle) toggle.setAttribute('aria-expanded', 'true');
+            renderPicker();
+        } else {
+            picker.setAttribute('hidden', '');
+            picker.classList.remove('is-open');
+            if (toggle) toggle.setAttribute('aria-expanded', 'false');
+        }
+    }
+
     function renderPicker() {
         var picker = document.getElementById('dashboard-column-picker');
         if (!picker) return;
         var ordered = columns.concat(METRICS.filter(function (col) { return columns.indexOf(col) === -1; }));
-        picker.innerHTML = ordered.map(function (col) {
-            var checked = columns.indexOf(col) !== -1 ? ' checked' : '';
-            return '<label style="display:inline-flex;align-items:center;gap:4px;">' +
-                '<button type="button" class="dash-col-move" data-dir="-1" data-col="' + col + '" aria-label="Move ' + LABELS[col] + ' earlier">↑</button>' +
-                '<button type="button" class="dash-col-move" data-dir="1" data-col="' + col + '" aria-label="Move ' + LABELS[col] + ' later">↓</button>' +
-                '<input type="checkbox" data-col="' + col + '"' + checked + '> ' + LABELS[col] +
-                '</label>';
-        }).join('');
+        picker.innerHTML = '<p class="kuma-column-picker-hint">Toggle columns. Use arrows to reorder.</p>' +
+            ordered.map(function (col) {
+                var checked = columns.indexOf(col) !== -1 ? ' checked' : '';
+                var id = 'dash-col-' + col;
+                return '<div class="kuma-column-picker-item">' +
+                    '<button type="button" class="dash-col-move" data-dir="-1" data-col="' + col + '" aria-label="Move ' + LABELS[col] + ' earlier">↑</button>' +
+                    '<button type="button" class="dash-col-move" data-dir="1" data-col="' + col + '" aria-label="Move ' + LABELS[col] + ' later">↓</button>' +
+                    '<label for="' + id + '">' +
+                    '<input type="checkbox" id="' + id + '" data-col="' + col + '"' + checked + '> ' +
+                    LABELS[col] +
+                    '</label>' +
+                    '</div>';
+            }).join('');
     }
 
     function init() {
@@ -221,18 +248,13 @@
         var picker = document.getElementById('dashboard-column-picker');
         var toggle = document.getElementById('dashboard-customize-columns');
         if (toggle && picker) {
-            toggle.addEventListener('click', function () {
+            toggle.addEventListener('click', function (e) {
+                e.stopPropagation();
                 var open = picker.hasAttribute('hidden');
-                if (open) {
-                    picker.removeAttribute('hidden');
-                    picker.style.display = 'flex';
-                    renderPicker();
-                } else {
-                    picker.setAttribute('hidden', '');
-                    picker.style.display = 'none';
-                }
+                setPickerOpen(open);
             });
             picker.addEventListener('click', function (e) {
+                e.stopPropagation();
                 var btn = e.target.closest('.dash-col-move');
                 if (!btn) return;
                 e.preventDefault();
@@ -252,8 +274,14 @@
                     }
                     columns = next;
                 }
-                try { persist(); } catch (e) { /* keep the table change if saving fails */ }
+                try { persist(); } catch (err) { /* keep the table change if saving fails */ }
                 apply(document.getElementById('dashboard-campaigns-content'), true);
+            });
+            document.addEventListener('click', function () {
+                if (!picker.hasAttribute('hidden')) setPickerOpen(false);
+            });
+            document.addEventListener('keydown', function (e) {
+                if (e.key === 'Escape' && !picker.hasAttribute('hidden')) setPickerOpen(false);
             });
         }
     }

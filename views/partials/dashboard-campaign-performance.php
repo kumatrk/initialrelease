@@ -109,24 +109,24 @@ foreach ($groupedCampaigns as $groupName => $campaigns) {
             </div>
             <?php endif; ?>
             <!-- Desktop Table View (hidden on mobile) -->
-            <div class="table-wrapper desktop-only">
-                <table class="table">
+            <div class="table-wrapper desktop-only dashboard-campaigns-scroll">
+                <table class="table dashboard-campaigns-table">
                     <thead>
                         <tr>
-                            <th data-col="campaign">Campaign</th>
-                            <th data-col="traffic_source">Traffic Source</th>
-                            <th data-col="views">Views</th>
-                            <th data-col="lp_clicks">Clicks</th>
-                            <th data-col="direct">Direct</th>
-                            <th data-col="conversions">Conv</th>
-                            <th data-col="cost">Cost</th>
-                            <th data-col="revenue">Revenue</th>
-                            <th data-col="profit">Profit</th>
-                            <th data-col="roi">ROI</th>
-                            <th data-col="epc">EPC</th>
-                            <th data-col="ctr">CTR</th>
-                            <th data-col="cr">CR</th>
-                            <th data-col="actions" style="width: 90px;">Actions</th>
+                            <th data-col="campaign" class="col-campaign">Campaign</th>
+                            <th data-col="traffic_source" class="col-traffic">Traffic Source</th>
+                            <th data-col="views" class="col-metric">Views</th>
+                            <th data-col="lp_clicks" class="col-metric">Clicks</th>
+                            <th data-col="direct" class="col-metric">Direct</th>
+                            <th data-col="conversions" class="col-metric">Conv</th>
+                            <th data-col="cost" class="col-money">Cost</th>
+                            <th data-col="revenue" class="col-money">Revenue</th>
+                            <th data-col="profit" class="col-money">Profit</th>
+                            <th data-col="roi" class="col-metric">ROI</th>
+                            <th data-col="epc" class="col-metric">EPC</th>
+                            <th data-col="ctr" class="col-metric">CTR</th>
+                            <th data-col="cr" class="col-metric">CR</th>
+                            <th data-col="actions" class="col-actions">Actions</th>
                         </tr>
                     </thead>
                     <tbody>

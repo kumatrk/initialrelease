@@ -7,6 +7,7 @@ namespace SimpleKuma\Stats;
 use mysqli;
 use SimpleKuma\Database\ClicksTableResolver;
 use SimpleKuma\Facebook\FacebookCostAggregator;
+use SimpleKuma\Tracking\ConversionStatsClassifier;
 use SimpleKuma\Utils\Formatter;
 
 /**
@@ -396,11 +397,18 @@ final class CampaignListStatsService
         $force = $clicksTable === 'clicks'
             ? ClicksIndexHints::multiCampaignCoverForce($this->db)
             : '';
+        // Match Dashboard / Combine / V2 lean: opt-ins are not Conversions or Revenue.
+        $convCount = ConversionStatsClassifier::conversionCountCaseSql('cv.event_key', $this->db);
+        $revCase = ConversionStatsClassifier::conversionRevenueCaseSql(
+            'cv.event_key',
+            $this->conversionAmountSql('cv'),
+            $this->db
+        );
         $convSql = "
             SELECT
                 cl.campaign_id,
-                COUNT(*) AS conversions,
-                COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
+                COALESCE(SUM({$convCount}), 0) AS conversions,
+                COALESCE(SUM({$revCase}), 0) AS revenue
             FROM {$clicksTable} cl{$force}
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             WHERE cl.ts >= ? AND cl.ts <= ?

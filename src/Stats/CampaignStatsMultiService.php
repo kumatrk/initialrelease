@@ -289,20 +289,23 @@ final class CampaignStatsMultiService
                 $conversions = (int) ($chart['datasets']['conversions'][$i] ?? 0);
                 $cost = (float) ($chart['datasets']['cost'][$i] ?? 0);
                 $revenue = (float) ($chart['datasets']['revenue'][$i] ?? 0);
-                $rows[] = [
-                    'group' => (string) $i,
-                    'group_key' => (string) $i,
-                    'group_label' => (string) $label,
-                    'name' => (string) $label,
-                    'clicks' => $visitors,
-                    'lp_clicks' => $clicks,
-                    'action_clicks' => $clicks,
-                    'direct_clicks' => 0,
-                    'conversions' => $conversions,
-                    'cost' => $cost,
-                    'revenue' => $revenue,
-                    'profit' => $revenue - $cost,
-                ];
+                // Must use formatMetricsRow — raw rows omit conversion_rate/roi and Hermes prints NaN%.
+                $formatted = CampaignStatsExpressions::formatMetricsRow(
+                    (string) $i,
+                    (string) $label,
+                    [
+                        'clicks' => $visitors,
+                        'lp_clicks' => $clicks,
+                        'conversions' => $conversions,
+                        'cost' => $cost,
+                        'revenue' => $revenue,
+                    ]
+                );
+                $formatted['group_key'] = (string) $i;
+                $formatted['name'] = (string) $label;
+                $formatted['direct_clicks'] = 0;
+                $formatted['action_clicks'] = $clicks;
+                $rows[] = $formatted;
             }
         } else {
             $canUtc = Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcRange['from'], $utcRange['to']);
@@ -346,7 +349,9 @@ final class CampaignStatsMultiService
                     $manual = (float) ($row['cost'] ?? 0);
                     $apiTotal = (float) ($costByCampaign[$cid] ?? $manual);
                     $row['cost'] = round($apiTotal, 4);
-                    $row['profit'] = round((float) ($row['revenue'] ?? 0) - $apiTotal, 4);
+                    $rev = (float) ($row['revenue'] ?? 0);
+                    $row['profit'] = round($rev - $apiTotal, 4);
+                    $row['roi'] = $apiTotal > 0 ? round((($rev - $apiTotal) / $apiTotal) * 100, 2) : 0.0;
                 }
                 unset($row);
             } else {
@@ -364,7 +369,9 @@ final class CampaignStatsMultiService
                         : 0.0;
                     $cost = (float) ($row['cost'] ?? 0) + ($apiExtra * $share);
                     $row['cost'] = round($cost, 4);
-                    $row['profit'] = round((float) ($row['revenue'] ?? 0) - $cost, 4);
+                    $rev = (float) ($row['revenue'] ?? 0);
+                    $row['profit'] = round($rev - $cost, 4);
+                    $row['roi'] = $cost > 0 ? round((($rev - $cost) / $cost) * 100, 2) : 0.0;
                 }
                 unset($row);
             }
@@ -413,6 +420,9 @@ final class CampaignStatsMultiService
             'cost' => 0.0,
             'revenue' => 0.0,
             'profit' => 0.0,
+            'conversion_rate' => 0.0,
+            'ctr' => 0.0,
+            'roi' => 0.0,
         ];
         foreach ($rows as $row) {
             $totals['clicks'] += (int) ($row['clicks'] ?? 0);
@@ -425,6 +435,15 @@ final class CampaignStatsMultiService
         $totals['cost'] = round($totals['cost'], 4);
         $totals['revenue'] = round($totals['revenue'], 4);
         $totals['profit'] = round($totals['profit'], 4);
+        $totals['conversion_rate'] = $totals['clicks'] > 0
+            ? round(($totals['conversions'] / $totals['clicks']) * 100, 2)
+            : 0.0;
+        $totals['ctr'] = $totals['clicks'] > 0
+            ? round(($totals['lp_clicks'] / $totals['clicks']) * 100, 2)
+            : 0.0;
+        $totals['roi'] = $totals['cost'] > 0
+            ? round(($totals['profit'] / $totals['cost']) * 100, 2)
+            : 0.0;
 
         return [
             'rows' => $slice,
@@ -648,19 +667,17 @@ final class CampaignStatsMultiService
         $byId = [];
         while ($row = $result->fetch_assoc()) {
             $cid = (int) ($row['group_key'] ?? 0);
+            $lp = (int) ($row['lp_clicks'] ?? 0);
+            $direct = (int) ($row['direct_clicks'] ?? 0);
             $byId[$cid] = [
-                'group' => (string) $cid,
                 'group_key' => (string) $cid,
                 'group_label' => (string) ($row['group_label'] ?? ('#' . $cid)),
-                'name' => (string) ($row['group_label'] ?? ('#' . $cid)),
                 'clicks' => (int) ($row['clicks'] ?? 0),
-                'lp_clicks' => (int) ($row['lp_clicks'] ?? 0),
-                'direct_clicks' => (int) ($row['direct_clicks'] ?? 0),
-                'action_clicks' => (int) ($row['lp_clicks'] ?? 0) + (int) ($row['direct_clicks'] ?? 0),
+                'lp_clicks' => $lp,
+                'direct_clicks' => $direct,
                 'conversions' => 0,
                 'cost' => (float) ($row['cost'] ?? 0),
                 'revenue' => 0.0,
-                'profit' => 0.0,
             ];
         }
         $stmt->close();
@@ -688,12 +705,25 @@ final class CampaignStatsMultiService
                 }
                 $byId[$cid]['conversions'] = (int) ($row['conversions'] ?? 0);
                 $byId[$cid]['revenue'] = (float) ($row['revenue'] ?? 0);
-                $byId[$cid]['profit'] = $byId[$cid]['revenue'] - (float) $byId[$cid]['cost'];
             }
             $convStmt->close();
         }
 
-        return array_values($byId);
+        $out = [];
+        foreach ($byId as $cid => $raw) {
+            $formatted = CampaignStatsExpressions::formatMetricsRow(
+                (string) $cid,
+                (string) ($raw['group_label'] ?? ('#' . $cid)),
+                $raw
+            );
+            $formatted['group_key'] = (string) $cid;
+            $formatted['name'] = (string) ($raw['group_label'] ?? ('#' . $cid));
+            $formatted['direct_clicks'] = (int) ($raw['direct_clicks'] ?? 0);
+            $formatted['action_clicks'] = (int) ($raw['lp_clicks'] ?? 0) + (int) ($raw['direct_clicks'] ?? 0);
+            $out[] = $formatted;
+        }
+
+        return $out;
     }
 
     /**
@@ -1098,7 +1128,19 @@ final class CampaignStatsMultiService
             }
         }
 
-        // Fallback: empty filled series for the range
+        // Non-UTC / unreliable summary: lean daily buckets (same shape as chartHourlyMulti).
+        // Never return an all-zero series when clicks exist — that blanked Combine charts.
+        if (!$filters->requiresScopedCost() && !$filters->hasTokenFilter()) {
+            return $this->chartDailyLeanMulti(
+                $campaignIds,
+                $dateFrom,
+                $dateTo,
+                $utcFrom,
+                $utcTo,
+                $timezone
+            );
+        }
+
         $filled = CampaignStatsExpressions::fillChartDailySeries($dateFrom, $dateTo, [], [
             'visitors' => [],
             'clicks' => [],
@@ -1106,6 +1148,157 @@ final class CampaignStatsMultiService
             'revenue' => [],
             'cost' => [],
         ]);
+
+        return [
+            'labels' => $filled['labels'],
+            'datasets' => $filled['datasets'],
+            'granularity' => 'day',
+        ];
+    }
+
+    /**
+     * Multi-campaign daily chart without pre-agg: COUNT(*) + classifier conversions.
+     * One campaign → idx_campaign_ts; many → cover with exclude_from_stats = 0.
+     *
+     * @param list<int> $campaignIds
+     * @return array{labels: list<string>, datasets: array<string, list<float|int>>, granularity: string}
+     */
+    private function chartDailyLeanMulti(
+        array $campaignIds,
+        string $dateFrom,
+        string $dateTo,
+        string $utcFrom,
+        string $utcTo,
+        string $timezone
+    ): array {
+        $includedSql = StatsExclusionFlag::columnExists($this->db, 'clicks')
+            ? ' AND cl.exclude_from_stats = 0'
+            : '';
+        $timezoneOffset = CampaignStatsExpressions::mysqlTimezoneOffset($timezone, $dateFrom);
+        $useUtcDay = ($timezoneOffset === '+00:00' || strtoupper($timezone) === 'UTC'
+            || Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcFrom, $utcTo));
+
+        $dayKeys = [];
+        $userTz = null;
+        try {
+            $userTz = new \DateTimeZone($timezone);
+            $start = new \DateTimeImmutable($dateFrom . ' 00:00:00', $userTz);
+            $end = new \DateTimeImmutable($dateTo . ' 00:00:00', $userTz);
+            for ($d = $start; $d <= $end; $d = $d->modify('+1 day')) {
+                $dayKeys[] = $d->format('Y-m-d');
+            }
+        } catch (\Exception $e) {
+            $dayKeys = [];
+            $useUtcDay = true;
+        }
+
+        $dayExpr = 'DATE(cl.ts)';
+        $caseBindTypes = '';
+        $caseBindParams = [];
+        if (!$useUtcDay && $dayKeys !== [] && $userTz instanceof \DateTimeZone) {
+            $utcTz = new \DateTimeZone('UTC');
+            $parts = [];
+            foreach ($dayKeys as $dayKey) {
+                $dayStart = new \DateTimeImmutable($dayKey . ' 00:00:00', $userTz);
+                $dayEndEx = $dayStart->modify('+1 day');
+                $parts[] = 'WHEN cl.ts >= ? AND cl.ts < ? THEN ?';
+                $caseBindParams[] = $dayStart->setTimezone($utcTz)->format('Y-m-d H:i:s');
+                $caseBindParams[] = $dayEndEx->setTimezone($utcTz)->format('Y-m-d H:i:s');
+                $caseBindParams[] = $dayKey;
+                $caseBindTypes .= 'sss';
+            }
+            $dayExpr = 'CASE ' . implode(' ', $parts) . ' END';
+        }
+
+        $placeholders = implode(',', array_fill(0, count($campaignIds), '?'));
+        $force = count($campaignIds) === 1
+            ? ClicksIndexHints::singleCampaignRangeForce($this->db)
+            : ClicksIndexHints::multiCampaignCoverForce($this->db);
+
+        $sql = "
+            SELECT {$dayExpr} AS day,
+                   COUNT(*) AS visitors,
+                   SUM(CASE WHEN cl.lp_click = 1 THEN 1 ELSE 0 END) AS clicks,
+                   COALESCE(SUM(cl.cost), 0) AS manual_cost
+            FROM clicks cl{$force}
+            WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?
+            {$includedSql}
+            GROUP BY day
+            ORDER BY day ASC
+        ";
+        $types = $caseBindTypes . str_repeat('i', count($campaignIds)) . 'ss';
+        $params = array_merge($caseBindParams, $campaignIds, [$utcFrom, $utcTo]);
+        $labels = [];
+        $datasets = [
+            'visitors' => [],
+            'clicks' => [],
+            'conversions' => [],
+            'revenue' => [],
+            'cost' => [],
+        ];
+        $stmt = $this->db->prepare($sql);
+        if ($stmt !== false) {
+            $stmt->bind_param($types, ...$params);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            while ($row = $result->fetch_assoc()) {
+                $labels[] = (string) ($row['day'] ?? '');
+                $datasets['visitors'][] = (int) ($row['visitors'] ?? 0);
+                $datasets['clicks'][] = (int) ($row['clicks'] ?? 0);
+                $datasets['conversions'][] = 0;
+                $datasets['revenue'][] = 0.0;
+                $datasets['cost'][] = (float) ($row['manual_cost'] ?? 0);
+            }
+            $stmt->close();
+        }
+
+        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        $convSql = "
+            SELECT {$dayExpr} AS day,
+                   COUNT(*) AS conversions,
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
+            FROM clicks cl{$force}
+            INNER JOIN conversions cv ON cv.click_id = cl.click_id
+            WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?
+            {$includedSql}
+              AND {$convWhere}
+            GROUP BY day
+        ";
+        $convByDay = [];
+        $convStmt = $this->db->prepare($convSql);
+        if ($convStmt !== false) {
+            $convStmt->bind_param($types, ...$params);
+            $convStmt->execute();
+            $convRes = $convStmt->get_result();
+            while ($row = $convRes->fetch_assoc()) {
+                $day = (string) ($row['day'] ?? '');
+                if ($day !== '') {
+                    $convByDay[$day] = [
+                        'conversions' => (int) ($row['conversions'] ?? 0),
+                        'revenue' => (float) ($row['revenue'] ?? 0),
+                    ];
+                }
+            }
+            $convStmt->close();
+        }
+        foreach ($labels as $i => $day) {
+            if (isset($convByDay[$day])) {
+                $datasets['conversions'][$i] = $convByDay[$day]['conversions'];
+                $datasets['revenue'][$i] = $convByDay[$day]['revenue'];
+            }
+        }
+
+        $filled = CampaignStatsExpressions::fillChartDailySeries($dateFrom, $dateTo, $labels, $datasets);
+        $manualSum = array_sum($filled['datasets']['cost']);
+        $visitorSum = array_sum($filled['datasets']['visitors']);
+        $combined = array_sum($this->batchCostByCampaignId($campaignIds, $utcFrom, $utcTo, $timezone));
+        $apiExtra = max(0.0, $combined - $manualSum);
+        if ($apiExtra > 0 && $visitorSum > 0) {
+            foreach ($filled['datasets']['cost'] as $i => $c) {
+                $share = ((int) $filled['datasets']['visitors'][$i]) / $visitorSum;
+                $filled['datasets']['cost'][$i] = round((float) $c + $apiExtra * $share, 4);
+            }
+        }
 
         return [
             'labels' => $filled['labels'],

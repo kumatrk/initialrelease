@@ -10,6 +10,9 @@ namespace SimpleKuma\Stats;
  */
 final class TimezoneSummaryBlend
 {
+    /** Bumped by clearReliabilityMemo so stale APCu/file entries are ignored. */
+    private static int $reliabilityGeneration = 0;
+
     /**
      * @return list<array{type: 'preagg'|'raw', from: string, to: string}>
      */
@@ -152,16 +155,34 @@ final class TimezoneSummaryBlend
     public static function clearReliabilityMemo(): void
     {
         self::$reliabilityMemo = [];
+        self::$reliabilityGeneration++;
         $dir = dirname(__DIR__, 2) . '/storage/cache';
         if (is_dir($dir)) {
             foreach (glob($dir . '/sk_sum_rel_*.json') ?: [] as $file) {
                 @unlink($file);
             }
         }
-        if (function_exists('apcu_clear_cache')) {
-            // Avoid wiping unrelated APCu; delete known keys if we had a registry.
-            // Soft TTL (90s) covers the rest.
+        // Generation bump invalidates APCu entries without wiping unrelated keys.
+        if (function_exists('apcu_store')) {
+            apcu_store('sk_sum_rel_gen', self::$reliabilityGeneration, 86400);
         }
+    }
+
+    private static function reliabilityGeneration(): int
+    {
+        if (function_exists('apcu_fetch')) {
+            $ok = false;
+            $g = apcu_fetch('sk_sum_rel_gen', $ok);
+            if ($ok && is_int($g)) {
+                if ($g > self::$reliabilityGeneration) {
+                    self::$reliabilityGeneration = $g;
+                }
+
+                return $g;
+            }
+        }
+
+        return self::$reliabilityGeneration;
     }
 
     /**
@@ -211,8 +232,15 @@ final class TimezoneSummaryBlend
         $types = str_repeat('i', count($campaignIds)) . 'ss';
         $params = array_merge($campaignIds, [$summaryDateFrom, $summaryDateTo]);
 
+        // Prefer clicks + bot_clicks so a single-campaign index-only COUNT(*) (no
+        // exclude_from_stats predicate) can match write-time summary grain. Filtering
+        // exclude on idx_campaign_ts forces fat row lookups (~8s / 75k) and trips
+        // max_statement_time before Offer/Date pre-agg can run.
+        $hasBotCol = \SimpleKuma\Database\SchemaProbe::columnExists($db, 'clicks_daily_summary', 'bot_clicks');
+        $botSel = $hasBotCol ? ', COALESCE(SUM(s.bot_clicks), 0) AS summary_bots' : ', 0 AS summary_bots';
         $stmt = $db->prepare("
             SELECT COALESCE(SUM(s.clicks), 0) AS summary_clicks
+                   {$botSel}
             FROM clicks_daily_summary s
             WHERE s.campaign_id IN ({$placeholders})
               AND s.summary_date >= ?
@@ -223,22 +251,29 @@ final class TimezoneSummaryBlend
         }
         $stmt->bind_param($types, ...$params);
         $stmt->execute();
-        $summaryClicks = (int)($stmt->get_result()->fetch_assoc()['summary_clicks'] ?? 0);
+        $sumRow = $stmt->get_result()->fetch_assoc() ?: [];
         $stmt->close();
+        $summaryClicks = (int)($sumRow['summary_clicks'] ?? 0);
+        $summaryBots = (int)($sumRow['summary_bots'] ?? 0);
+        // Target for raw COUNT(*): included visitors + excluded bots when tracked.
+        $summaryComparable = $hasBotCol ? ($summaryClicks + $summaryBots) : $summaryClicks;
 
-        // Cheap covering-index COUNT(*) on clicks (ts, campaign_id, exclusion flag, …).
-        // Never add ua/ad_id/IP predicates here: the persisted boolean keeps this
-        // index-only while matching write-time Meta exclusions. The ratio band absorbs
-        // hidden-IP differences and brief write races.
+        // Cheap index-only COUNT(*) — never add exclude_from_stats on campaign_ts.
+        // Multi-campaign: cover leads with exclude so equality stays covering.
         $utcFrom = $summaryDateFrom . ' 00:00:00';
         $utcTo = $summaryDateTo . ' 23:59:59';
         $paramsRaw = array_merge($campaignIds, [$utcFrom, $utcTo]);
-        $activeFlag = StatsExclusionFlag::includedWhere($db, 'cl', 'clicks');
-        $activeFlagSql = $activeFlag !== '' ? " AND {$activeFlag}" : '';
-        // One campaign → campaign_ts; many → shared cover (exclude equality via $activeFlagSql).
-        $force = count($campaignIds) === 1
-            ? ClicksIndexHints::singleCampaignRangeForce($db)
-            : ClicksIndexHints::multiCampaignCoverForce($db);
+        $single = count($campaignIds) === 1;
+        if ($single) {
+            $force = ClicksIndexHints::singleCampaignRangeForce($db);
+            $activeFlagSql = '';
+        } else {
+            $force = ClicksIndexHints::multiCampaignCoverForce($db);
+            $activeFlag = StatsExclusionFlag::includedWhere($db, 'cl', 'clicks');
+            $activeFlagSql = $activeFlag !== '' ? " AND {$activeFlag}" : '';
+            // Multi path compares included-only raw to summary clicks (no bots in cover COUNT).
+            $summaryComparable = $summaryClicks;
+        }
         $stmt = $db->prepare("
             SELECT COUNT(*) AS raw_clicks
             FROM clicks cl{$force}
@@ -256,8 +291,9 @@ final class TimezoneSummaryBlend
         $stmt->close();
 
         if ($rawClicks === 0 && \SimpleKuma\Database\ClicksTableResolver::archiveHasRows($db)) {
+            // Archive path: keep exclude filter when present (archive scans are smaller).
             $archiveFlag = StatsExclusionFlag::includedWhere($db, 'cl', 'clicks_archive');
-            $archiveFlagSql = $archiveFlag !== '' ? " AND {$archiveFlag}" : '';
+            $archiveFlagSql = (!$single && $archiveFlag !== '') ? " AND {$archiveFlag}" : '';
             $stmt = $db->prepare("
                 SELECT COUNT(*) AS raw_clicks
                 FROM clicks_archive cl
@@ -277,20 +313,24 @@ final class TimezoneSummaryBlend
             return true;
         }
         // Allow a small hidden-IP/race gap; hard-fail when summary is clearly incomplete.
-        if ($summaryClicks === 0) {
+        if ($summaryComparable === 0) {
             return false;
         }
-        $ratio = $summaryClicks / $rawClicks;
+        $ratio = $summaryComparable / $rawClicks;
 
         return $ratio >= 0.85 && $ratio <= 1.15;
     }
 
     private static function readReliabilityCache(string $cacheKey): ?bool
     {
+        $gen = self::reliabilityGeneration();
         if (function_exists('apcu_fetch')) {
             $ok = false;
             $entry = apcu_fetch('sk_sum_rel_' . $cacheKey, $ok);
-            if ($ok && is_array($entry) && isset($entry['v'], $entry['exp']) && $entry['exp'] >= time()) {
+            if ($ok && is_array($entry) && isset($entry['v'], $entry['exp'], $entry['gen'])
+                && (int) $entry['gen'] === $gen
+                && $entry['exp'] >= time()
+            ) {
                 return (bool)$entry['v'];
             }
         }
@@ -307,13 +347,20 @@ final class TimezoneSummaryBlend
         if (!is_array($entry) || !isset($entry['v'], $entry['exp']) || (int)$entry['exp'] < time()) {
             return null;
         }
+        if (isset($entry['gen']) && (int) $entry['gen'] !== $gen) {
+            return null;
+        }
 
         return (bool)$entry['v'];
     }
 
     private static function writeReliabilityCache(string $cacheKey, bool $reliable): void
     {
-        $entry = ['v' => $reliable, 'exp' => time() + self::RELIABILITY_CACHE_TTL];
+        $entry = [
+            'v' => $reliable,
+            'exp' => time() + self::RELIABILITY_CACHE_TTL,
+            'gen' => self::reliabilityGeneration(),
+        ];
         if (function_exists('apcu_store')) {
             apcu_store('sk_sum_rel_' . $cacheKey, $entry, self::RELIABILITY_CACHE_TTL);
         }
