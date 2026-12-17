@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace SimpleKuma\Stats;
 
 /**
- * Saved show/hide and order for dashboard and Campaign Stats metric columns.
+ * Saved show/hide and order for dashboard, Campaign Stats, and Campaigns list metric columns.
  * Stored as JSON on the user. Missing keys fall back to the current on-screen defaults.
  */
 final class ReportColumnPrefs
@@ -87,19 +87,51 @@ final class ReportColumnPrefs
         'meta_spend',
     ];
 
+    /** Defaults match today's Campaigns list metric set. */
+    /** @var list<string> */
+    public const CAMPAIGNS_DEFAULT = [
+        'views',
+        'clicks',
+        'conversions',
+        'cost',
+        'revenue',
+        'profit',
+        'roi',
+    ];
+
+    /** @var list<string> */
+    public const CAMPAIGNS_ALLOWED = [
+        'views',
+        'lp_clicks',
+        'direct',
+        'clicks',
+        'conversions',
+        'cost',
+        'revenue',
+        'profit',
+        'roi',
+        'epc',
+        'cpc',
+        'cpm',
+        'ecpm',
+        'ctr',
+        'cr',
+    ];
+
     /**
-     * @return array{dashboard: list<string>, stats: list<string>}
+     * @return array{dashboard: list<string>, stats: list<string>, campaigns: list<string>}
      */
     public static function defaults(): array
     {
         return [
             'dashboard' => self::DASHBOARD_DEFAULT,
             'stats' => self::STATS_DEFAULT,
+            'campaigns' => self::CAMPAIGNS_DEFAULT,
         ];
     }
 
     /**
-     * @return array{hasSaved: bool, dashboard: list<string>, stats: list<string>}
+     * @return array{hasSaved: bool, dashboard: list<string>, stats: list<string>, campaigns: list<string>}
      */
     public static function clientPayload(?string $json): array
     {
@@ -110,6 +142,7 @@ final class ReportColumnPrefs
             'hasSaved' => $hasSaved,
             'dashboard' => $parsed['dashboard'],
             'stats' => $parsed['stats'],
+            'campaigns' => $parsed['campaigns'],
         ];
     }
 
@@ -129,12 +162,15 @@ final class ReportColumnPrefs
         if (array_key_exists('stats', $posted)) {
             $base['stats'] = self::sanitizeList($posted['stats'], self::STATS_ALLOWED, self::STATS_DEFAULT);
         }
+        if (array_key_exists('campaigns', $posted)) {
+            $base['campaigns'] = self::sanitizeList($posted['campaigns'], self::CAMPAIGNS_ALLOWED, self::CAMPAIGNS_DEFAULT);
+        }
 
         return self::encode($base);
     }
 
     /**
-     * @return array{dashboard: list<string>, stats: list<string>}
+     * @return array{dashboard: list<string>, stats: list<string>, campaigns: list<string>}
      */
     private static function decode(?string $json): array
     {
@@ -150,6 +186,7 @@ final class ReportColumnPrefs
         return [
             'dashboard' => self::sanitizeList($data['dashboard'] ?? null, self::DASHBOARD_ALLOWED, self::DASHBOARD_DEFAULT),
             'stats' => self::sanitizeList($data['stats'] ?? null, self::STATS_ALLOWED, self::STATS_DEFAULT),
+            'campaigns' => self::sanitizeList($data['campaigns'] ?? null, self::CAMPAIGNS_ALLOWED, self::CAMPAIGNS_DEFAULT),
         ];
     }
 
@@ -176,13 +213,14 @@ final class ReportColumnPrefs
     }
 
     /**
-     * @param array{dashboard: list<string>, stats: list<string>} $value
+     * @param array{dashboard: list<string>, stats: list<string>, campaigns: list<string>} $value
      */
     private static function encode(array $value): string
     {
         return json_encode([
             'dashboard' => $value['dashboard'],
             'stats' => $value['stats'],
-        ], JSON_UNESCAPED_SLASHES) ?: '{"dashboard":[],"stats":[]}';
+            'campaigns' => $value['campaigns'],
+        ], JSON_UNESCAPED_SLASHES) ?: '{"dashboard":[],"stats":[],"campaigns":[]}';
     }
 }

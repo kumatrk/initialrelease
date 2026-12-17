@@ -96,11 +96,27 @@ final class DashboardStatsService
         $summaryDateTo = substr($utcTo, 0, 10);
         $segments = TimezoneSummaryBlend::segments($utcFrom, $utcTo);
 
+        // No campaigns in scope: return zeros immediately. After a large wipe InnoDB can
+        // leave hundreds of MB of dead index pages — raw COUNT(*) still walks them (~1–3s)
+        // even when live row count is 0. Empty scope must not pay that tax.
+        $scopeIds = $this->campaignIdsForScope($allowedStatuses);
+        if ($scopeIds === []) {
+            return $this->emptyOverviewPayload(
+                $dateFrom,
+                $dateTo,
+                $utcFrom,
+                $utcTo,
+                $userTimezone,
+                $includeChart,
+                $periodBucket,
+                $includePeriod
+            );
+        }
+
         if (!$this->dailySummaryExists()) {
             $totals = $this->queryOverviewTotalsFromRaw($utcFrom, $utcTo, $allowedStatuses);
             $source = 'raw_clicks';
         } elseif (Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcFrom, $utcTo)) {
-            $scopeIds = $this->campaignIdsForScope($allowedStatuses);
             if (TimezoneSummaryBlend::isSummaryReliable($this->db, $scopeIds, $summaryDateFrom, $summaryDateTo)) {
                 $totals = $this->queryOverviewTotalsFromSummary($summaryDateFrom, $summaryDateTo, $allowedStatuses);
                 $source = 'pre_aggregate';
@@ -109,7 +125,6 @@ final class DashboardStatsService
                 $source = 'raw_clicks';
             }
         } else {
-            $scopeIds = $this->campaignIdsForScope($allowedStatuses);
             if (!TimezoneSummaryBlend::areSegmentsReliable($this->db, $scopeIds, $segments)) {
                 $totals = $this->queryOverviewTotalsFromRaw($utcFrom, $utcTo, $allowedStatuses);
                 $source = 'raw_clicks';
@@ -226,11 +241,24 @@ final class DashboardStatsService
         $summaryDateTo = substr($utcTo, 0, 10);
         $segments = TimezoneSummaryBlend::segments($utcFrom, $utcTo);
 
+        $scopeIds = $this->campaignIdsForScope($allowedStatuses);
+        if ($scopeIds === []) {
+            return [
+                'source' => 'empty',
+                'campaignStats' => [],
+                'campaignStatsAll' => $exportAll ? [] : null,
+                'campaignStatsTotal' => 0,
+                'campaignsPage' => $page,
+                'campaignsPerPage' => $perPage,
+                'utcDateFrom' => $utcFrom,
+                'utcDateTo' => $utcTo,
+            ];
+        }
+
         if (!$this->dailySummaryExists()) {
             $campaignRows = $this->queryCampaignRowsFromRaw($utcFrom, $utcTo, $allowedStatuses);
             $source = 'raw_clicks';
         } elseif (Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcFrom, $utcTo)) {
-            $scopeIds = $this->campaignIdsForScope($allowedStatuses);
             if (TimezoneSummaryBlend::isSummaryReliable($this->db, $scopeIds, $summaryDateFrom, $summaryDateTo)) {
                 $campaignRows = $this->queryCampaignRowsFromSummary($summaryDateFrom, $summaryDateTo, $allowedStatuses);
                 $source = 'pre_aggregate';
@@ -239,7 +267,6 @@ final class DashboardStatsService
                 $source = 'raw_clicks';
             }
         } else {
-            $scopeIds = $this->campaignIdsForScope($allowedStatuses);
             if (!TimezoneSummaryBlend::areSegmentsReliable($this->db, $scopeIds, $segments)) {
                 $campaignRows = $this->queryCampaignRowsFromRaw($utcFrom, $utcTo, $allowedStatuses);
                 $source = 'raw_clicks';
@@ -316,6 +343,67 @@ final class DashboardStatsService
             'campaignsPerPage' => $perPage,
             'utcDateFrom' => $utcFrom,
             'utcDateTo' => $utcTo,
+        ];
+    }
+
+    /**
+     * Zeroed overview when the account has no campaigns in scope (avoids raw scans of
+     * InnoDB dead pages left after a large click wipe).
+     *
+     * @return array<string, mixed>
+     */
+    private function emptyOverviewPayload(
+        string $dateFrom,
+        string $dateTo,
+        string $utcFrom,
+        string $utcTo,
+        string $userTimezone,
+        bool $includeChart,
+        string $periodBucket,
+        bool $includePeriod
+    ): array {
+        $labels = [];
+        $zeros = [];
+        if ($includeChart) {
+            if ($dateFrom === $dateTo) {
+                for ($h = 0; $h < 24; $h++) {
+                    $labels[] = sprintf('%02d:00', $h);
+                    $zeros[] = 0;
+                }
+            }
+        }
+
+        return [
+            'source' => 'empty',
+            'stats' => [
+                'total_clicks' => 0,
+                'lp_clicks' => 0,
+                'conversions' => 0,
+                'total_cost' => 0.0,
+                'total_revenue' => 0.0,
+                'active_campaigns' => 0,
+            ],
+            'clicks' => 0,
+            'lpClicks' => 0,
+            'conversions' => 0,
+            'revenue' => 0.0,
+            'cost' => 0.0,
+            'profit' => 0.0,
+            'roi' => 0.0,
+            'epc' => 0.0,
+            'ctr' => 0.0,
+            'cr' => 0.0,
+            'chartLabels' => $labels,
+            'clicksData' => $zeros,
+            'conversionsData' => $zeros,
+            'revenueData' => array_map(static fn () => 0.0, $zeros),
+            'isSingleDay' => ($dateFrom === $dateTo),
+            'utcDateFrom' => $utcFrom,
+            'utcDateTo' => $utcTo,
+            'chartIncluded' => $includeChart,
+            'periodBucket' => in_array($periodBucket, ['day', 'week', 'month'], true) ? $periodBucket : 'day',
+            'periodRows' => [],
+            'periodNote' => $includePeriod ? null : null,
         ];
     }
 

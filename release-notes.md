@@ -1,3 +1,21 @@
+# Simple Kuma Tracker Version 1.1.5.53
+
+## Changes in 1.1.5.53
+
+### Campaigns list UX
+- **Actions column:** Edit / Clone / Reset / Delete stay visible (sticky right Actions) — they were still in the markup but scrolled off-screen after the table header layout fix
+- **ID column:** dedicated Campaign ID column (sortable); pass to affiliate networks with `{campaign_id}` in offer / network URL suffixes
+- **Name → Edit:** campaign name links to the editor (when you have edit permission)
+- **Multi-select bulk bar:** checkboxes + toolbar for Edit (one selected), Clone, and View stats (one campaign or Combine for several)
+- **Columns picker:** toggle and reorder metric columns on the Campaigns overview (same prefs pattern as Dashboard / Hermes); extras include LP clicks, Direct, CTR, CR, EPC, CPC, CPM, eCPM
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged (no Deploy Worker required for these UI fixes)
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.52
 
 ## Changes in 1.1.5.52

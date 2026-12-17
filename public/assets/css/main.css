@@ -785,7 +785,7 @@ h6 { font-size: var(--font-size-sm); }
     margin: 0;
 }
 
-.kuma-column-picker .dash-col-move {
+.kuma-column-picker .kuma-col-move {
     border: 0;
     background: transparent;
     color: var(--text-muted, #888);
@@ -797,11 +797,11 @@ h6 { font-size: var(--font-size-sm); }
     opacity: 0.55;
 }
 
-.kuma-column-picker-item:hover .dash-col-move {
+.kuma-column-picker-item:hover .kuma-col-move {
     opacity: 1;
 }
 
-.kuma-column-picker .dash-col-move:hover {
+.kuma-column-picker .kuma-col-move:hover {
     background: rgba(0, 0, 0, 0.06);
     color: var(--text-primary, #222);
 }

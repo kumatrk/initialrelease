@@ -1326,7 +1326,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                 $perPageRaw = '25';
             }
 
-            $metricSortKeys = ['views', 'clicks', 'conv', 'cost', 'revenue', 'profit', 'roi'];
+            $metricSortKeys = ['id', 'views', 'clicks', 'conv', 'cost', 'revenue', 'profit', 'roi'];
             $stringSortKeys = ['name', 'traffic_source', 'flow_type', 'status'];
             $allowedSortKeys = array_merge($stringSortKeys, $metricSortKeys);
             $campaignsSortKey = (string)($_GET['campaigns_sort'] ?? '');
@@ -1417,6 +1417,8 @@ if ($editCampaign && isset($editCampaign['id'])) {
             $campaignListSortValue = static function (array $camp, string $key) {
                 $stats = $camp['stats'] ?? [];
                 switch ($key) {
+                    case 'id':
+                        return (float)($camp['id'] ?? 0);
                     case 'name':
                         return strtolower((string)($camp['name'] ?? ''));
                     case 'traffic_source':
@@ -1701,6 +1703,25 @@ if ($editCampaign && isset($editCampaign['id'])) {
                     <?php if ($campaignsSearchQ !== ''): ?>
                     <a href="?<?= htmlspecialchars($listBaseQsNoSearch) ?>" style="font-size:12px; color:#666;">Clear</a>
                     <?php endif; ?>
+                    <div class="kuma-column-picker-wrap desktop-only">
+                        <button type="button" class="btn btn-secondary" id="campaign-list-customize-columns" aria-expanded="false" aria-controls="campaign-list-column-picker">Columns</button>
+                        <div id="campaign-list-column-picker" class="kuma-column-picker" hidden role="dialog" aria-label="Choose campaign list columns"></div>
+                    </div>
+                </div>
+                <?php
+                $bulkCanEdit = !$permission || $permission->hasPermission(Permission::PERM_CAMPAIGN_EDIT);
+                $bulkCanClone = !$permission || $permission->hasPermission(Permission::PERM_CAMPAIGN_CREATE) || !empty($hasNoRoles);
+                $bulkCsrfToken = Csrf::ensureToken();
+                ?>
+                <div id="campaign-bulk-bar" class="campaign-bulk-bar" role="toolbar" aria-label="Selected campaign actions" hidden
+                     data-csrf="<?= htmlspecialchars($bulkCsrfToken, ENT_QUOTES) ?>"
+                     data-can-edit="<?= $bulkCanEdit ? '1' : '0' ?>"
+                     data-can-clone="<?= $bulkCanClone ? '1' : '0' ?>">
+                    <span class="campaign-bulk-bar__count"><span id="campaign-bulk-count">0</span> selected</span>
+                    <button type="button" class="btn btn-outline" id="campaign-bulk-edit"<?= $bulkCanEdit ? '' : ' disabled' ?>>Edit</button>
+                    <button type="button" class="btn btn-outline" id="campaign-bulk-clone"<?= $bulkCanClone ? '' : ' disabled' ?>>Clone</button>
+                    <button type="button" class="btn btn-outline" id="campaign-bulk-stats">View stats</button>
+                    <button type="button" class="btn btn-outline" id="campaign-bulk-clear">Clear</button>
                 </div>
                 <!-- Desktop Table View (hidden on mobile) -->
                 <div class="table-wrapper desktop-only<?= $statsPreloaded ? '' : ' campaign-list-stats-loading' ?>" data-campaign-list-stats-url="<?= htmlspecialchars($campaignListStatsApiUrl) ?>">
@@ -1713,7 +1734,9 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         
                         $stats = $camp['stats'] ?? [];
                         $rowViews = (int)($stats['views'] ?? 0);
-                        $rowClicks = (int)(($stats['lp_clicks'] ?? 0) + ($stats['direct_clicks'] ?? 0));
+                        $rowLp = (int)($stats['lp_clicks'] ?? 0);
+                        $rowDirect = (int)($stats['direct_clicks'] ?? 0);
+                        $rowClicks = $rowLp + $rowDirect;
                         $rowConv = (int)($stats['conversions'] ?? 0);
                         $rowCost = (float)($stats['cost'] ?? 0);
                         $rowRevenue = (float)($stats['revenue'] ?? 0);
@@ -1751,11 +1774,14 @@ if ($editCampaign && isset($editCampaign['id'])) {
                             ? 'Copy tracking link (Whop Ads: use your LP URL in Whop, not this link)'
                             : 'Copy tracking link';
                         $rowStyle = $groupId !== null ? 'display: none;' : '';
+                        $canEditCamp = !$permission || $permission->hasPermission(\SimpleKuma\Auth\Permission::PERM_CAMPAIGN_EDIT);
+                        $campEditUrl = '?page=campaigns&action=edit&id=' . (int)$camp['id'];
                         ?>
                         <tr class="campaign-row"
                             data-campaign-id="<?= (int)$camp['id'] ?>"
                             <?= $groupId !== null ? 'data-group-id="' . htmlspecialchars($groupId, ENT_QUOTES) . '"' : '' ?>
                             data-search="<?= htmlspecialchars($searchData, ENT_QUOTES) ?>"
+                            data-sort-id="<?= (int)$camp['id'] ?>"
                             data-sort-name="<?= htmlspecialchars((string)$camp['name'], ENT_QUOTES) ?>"
                             data-sort-traffic_source="<?= htmlspecialchars($trafficLabel, ENT_QUOTES) ?>"
                             data-sort-flow_type="<?= htmlspecialchars((string)$camp['flow_type'], ENT_QUOTES) ?>"
@@ -1767,10 +1793,30 @@ if ($editCampaign && isset($editCampaign['id'])) {
                             data-sort-revenue="<?= $rowRevenue ?>"
                             data-sort-profit="<?= $rowProfit ?>"
                             data-sort-roi="<?= $rowRoi ?>"
+                            data-views="<?= $rowViews ?>"
+                            data-lp="<?= $rowLp ?>"
+                            data-direct="<?= $rowDirect ?>"
+                            data-conversions="<?= $rowConv ?>"
+                            data-cost="<?= htmlspecialchars(sprintf('%.6F', $rowCost), ENT_QUOTES) ?>"
+                            data-revenue="<?= htmlspecialchars(sprintf('%.6F', $rowRevenue), ENT_QUOTES) ?>"
                             style="<?= $rowStyle ?>">
-                            <td class="col-name" style="<?= $indent ? 'padding-left: 40px;' : '' ?>">
-                                <span class="badge" style="background: #eef2f5; color: #475569; font-weight: 600; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-right: 6px;" title="Campaign ID: <?= (int)$camp['id'] ?>">#<?= (int)$camp['id'] ?></span>
+                            <td class="col-select" data-col="select" onclick="event.stopPropagation();">
+                                <input type="checkbox"
+                                       class="campaign-row-select"
+                                       value="<?= (int)$camp['id'] ?>"
+                                       data-campaign-id="<?= (int)$camp['id'] ?>"
+                                       data-campaign-name="<?= htmlspecialchars((string)$camp['name'], ENT_QUOTES) ?>"
+                                       aria-label="Select campaign <?= (int)$camp['id'] ?>">
+                            </td>
+                            <td class="col-id" data-col="id" title="Campaign ID (pass as {campaign_id} in offer / network URLs)"><?= (int)$camp['id'] ?></td>
+                            <td class="col-name" data-col="name" style="<?= $indent ? 'padding-left: 40px;' : '' ?>">
+                                <?php if ($canEditCamp): ?>
+                                <a href="<?= htmlspecialchars($campEditUrl) ?>" class="campaign-list-name-link" title="Edit campaign">
+                                    <strong style="font-size: 14px;"><?= htmlspecialchars($camp['name']) ?></strong>
+                                </a>
+                                <?php else: ?>
                                 <strong style="font-size: 14px;"><?= htmlspecialchars($camp['name']) ?></strong>
+                                <?php endif; ?>
                                 <?php if ($camp['campaign_group_name'] && !$indent): ?>
                                     <span class="badge badge-info" style="margin-left: 8px; font-size: 10px;">
                                         <?= htmlspecialchars($camp['campaign_group_name']) ?>
@@ -1784,7 +1830,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                     </div>
                                 <?php endif; ?>
                             </td>
-                            <td class="col-source" style="font-size: 13px;">
+                            <td class="col-source" data-col="source" style="font-size: 13px;">
                                 <?php if (empty($camp['traffic_source_id']) || empty($camp['traffic_source_name'])): ?>
                                     <span style="color: var(--accent-hover); font-weight: 500; display: inline-flex; align-items: center; gap: 6px;">
                                         <img src="<?= ASSETS_BASE_URL ?>/assets/images/autodetectbear.png" alt="Auto Detected" style="width: 20px; height: 20px; object-fit: contain; vertical-align: middle;">
@@ -1794,8 +1840,8 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                     <?= htmlspecialchars($camp['traffic_source_name']) ?>
                                 <?php endif; ?>
                             </td>
-                            <td class="col-flow"><span class="badge badge-info" style="font-size: 11px;"><?= htmlspecialchars($camp['flow_type']) ?></span></td>
-                            <td class="col-status">
+                            <td class="col-flow" data-col="flow"><span class="badge badge-info" style="font-size: 11px;"><?= htmlspecialchars($camp['flow_type']) ?></span></td>
+                            <td class="col-status" data-col="status">
                                 <?php if ($camp['status'] === 'active'): ?>
                                     <span class="badge badge-success" style="font-size: 11px;">Active</span>
                                 <?php elseif ($camp['status'] === 'paused'): ?>
@@ -1804,14 +1850,14 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                     <span class="badge" style="font-size: 11px;">Archived</span>
                                 <?php endif; ?>
                             </td>
-                            <td class="cl-stat cl-stat-views col-num" style="font-size: 12px; color: #666;"><?= $statsReady ? number_format($rowViews) : '—' ?></td>
-                            <td class="cl-stat cl-stat-clicks col-num" style="font-size: 12px; color: #666;"><?= $statsReady ? number_format($rowClicks) : '—' ?></td>
-                            <td class="cl-stat cl-stat-conv col-num" style="font-size: 12px; color: #666;"><?= $statsReady ? number_format($rowConv) : '—' ?></td>
-                            <td class="cl-stat cl-stat-cost col-money" style="font-size: 12px; color: #d32f2f; font-weight: 500;"><?= $statsReady ? htmlspecialchars($fmtMoney($rowCost)) : '—' ?></td>
-                            <td class="cl-stat cl-stat-revenue col-money" style="font-size: 12px; color: <?= $statsReady && $rowRevenue > 0 ? '#28a745' : '#666' ?>; font-weight: <?= $statsReady && $rowRevenue > 0 ? '600' : '400' ?>;"><?= $statsReady ? htmlspecialchars($fmtMoney($rowRevenue)) : '—' ?></td>
-                            <td class="cl-stat cl-stat-profit col-money" style="font-size: 12px; color: <?= $statsReady ? ($rowProfit >= 0 ? '#28a745' : '#d32f2f') : '#666' ?>; font-weight: 600;"><?= $statsReady ? htmlspecialchars($fmtMoney($rowProfit)) : '—' ?></td>
-                            <td class="cl-stat cl-stat-roi col-roi" style="font-size: 12px; color: <?= $statsReady ? ($rowRoi >= 0 ? '#28a745' : '#d32f2f') : '#666' ?>; font-weight: 600;"><?= $statsReady ? htmlspecialchars($fmtRoi($rowRoi)) : '—' ?></td>
-                            <td class="col-actions">
+                            <td class="cl-stat cl-stat-views col-num" data-col="views" style="font-size: 12px; color: #666;"><?= $statsReady ? number_format($rowViews) : '—' ?></td>
+                            <td class="cl-stat cl-stat-clicks col-num" data-col="clicks" style="font-size: 12px; color: #666;"><?= $statsReady ? number_format($rowClicks) : '—' ?></td>
+                            <td class="cl-stat cl-stat-conv col-num" data-col="conversions" style="font-size: 12px; color: #666;"><?= $statsReady ? number_format($rowConv) : '—' ?></td>
+                            <td class="cl-stat cl-stat-cost col-money" data-col="cost" style="font-size: 12px; color: #d32f2f; font-weight: 500;"><?= $statsReady ? htmlspecialchars($fmtMoney($rowCost)) : '—' ?></td>
+                            <td class="cl-stat cl-stat-revenue col-money" data-col="revenue" style="font-size: 12px; color: <?= $statsReady && $rowRevenue > 0 ? '#28a745' : '#666' ?>; font-weight: <?= $statsReady && $rowRevenue > 0 ? '600' : '400' ?>;"><?= $statsReady ? htmlspecialchars($fmtMoney($rowRevenue)) : '—' ?></td>
+                            <td class="cl-stat cl-stat-profit col-money" data-col="profit" style="font-size: 12px; color: <?= $statsReady ? ($rowProfit >= 0 ? '#28a745' : '#d32f2f') : '#666' ?>; font-weight: 600;"><?= $statsReady ? htmlspecialchars($fmtMoney($rowProfit)) : '—' ?></td>
+                            <td class="cl-stat cl-stat-roi col-roi" data-col="roi" style="font-size: 12px; color: <?= $statsReady ? ($rowRoi >= 0 ? '#28a745' : '#d32f2f') : '#666' ?>; font-weight: 600;"><?= $statsReady ? htmlspecialchars($fmtRoi($rowRoi)) : '—' ?></td>
+                            <td class="col-actions" data-col="actions">
                                 <div class="campaign-actions">
                                     <!-- Stats Button -->
                                     <a href="?page=campaign-stats&campaign_id=<?= $camp['id'] ?>" 
@@ -1943,11 +1989,67 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         display: inline-block;
                     }
                     /* Min-widths so label + sort chevron never collide */
+                    .campaigns-table col.col-select,
+                    .campaigns-table th.col-select,
+                    .campaigns-table td.col-select {
+                        min-width: 40px;
+                        width: 40px;
+                        text-align: center;
+                        padding-left: 8px;
+                        padding-right: 4px;
+                    }
+                    .campaigns-table col.col-id,
+                    .campaigns-table th.col-id,
+                    .campaigns-table td.col-id {
+                        min-width: 56px;
+                        width: 64px;
+                        text-align: right;
+                        font-variant-numeric: tabular-nums;
+                        font-weight: 600;
+                        color: #64748b;
+                        white-space: nowrap;
+                    }
                     .campaigns-table col.col-name,
                     .campaigns-table th.col-name,
                     .campaigns-table td.col-name {
                         min-width: 180px;
                         width: 220px;
+                    }
+                    .campaign-list-name-link {
+                        color: inherit;
+                        text-decoration: none;
+                    }
+                    .campaign-list-name-link:hover strong {
+                        color: var(--accent, #2563eb);
+                        text-decoration: underline;
+                    }
+                    .campaign-bulk-bar {
+                        display: none;
+                        align-items: center;
+                        flex-wrap: wrap;
+                        gap: 10px;
+                        margin: 0 0 14px;
+                        padding: 10px 12px;
+                        border: 1px solid var(--table-border, #e5e7eb);
+                        border-radius: 8px;
+                        background: var(--table-row-hover, #f8fafc);
+                        font-size: 13px;
+                    }
+                    .campaign-bulk-bar.is-visible {
+                        display: flex;
+                    }
+                    .campaign-bulk-bar__count {
+                        font-weight: 600;
+                        color: #475569;
+                        margin-right: 4px;
+                    }
+                    .campaign-bulk-bar .btn {
+                        padding: 6px 12px;
+                        font-size: 12px;
+                    }
+                    .campaign-bulk-bar .btn[disabled] {
+                        opacity: 0.45;
+                        cursor: not-allowed;
                     }
                     .campaigns-table col.col-source,
                     .campaigns-table th.col-source,
@@ -2000,17 +2102,33 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         text-align: right;
                         white-space: nowrap;
                     }
+                    /* Stick Actions on the right so Edit/Clone/etc. never scroll off-screen
+                       after the overflow-x + min-width header fix (1.1.5.52 class). */
                     .campaigns-table col.col-actions,
                     .campaigns-table th.col-actions,
                     .campaigns-table td.col-actions {
-                        min-width: 236px;
-                        width: 236px;
+                        min-width: 280px;
+                        width: 280px;
                     }
                     .campaigns-table th.col-actions,
                     .campaigns-table td.col-actions {
-                        padding-left: 8px;
+                        position: sticky;
+                        right: 0;
+                        z-index: 3;
+                        padding-left: 10px;
                         padding-right: 12px;
                         text-align: right;
+                        overflow: visible;
+                        box-shadow: -6px 0 10px -6px rgba(0, 0, 0, 0.22);
+                        background: var(--table-bg, #fff);
+                    }
+                    .campaigns-table thead th.col-actions {
+                        z-index: 4;
+                        background: var(--table-header-bg, #f3f4f6);
+                        color: var(--table-header-text, inherit);
+                    }
+                    .campaigns-table tbody tr:hover td.col-actions {
+                        background: var(--table-row-hover, #f9fafb);
                     }
                     .campaigns-table td.col-name strong {
                         word-break: break-word;
@@ -2025,7 +2143,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         display: flex;
                         gap: 4px;
                         align-items: center;
-                        flex-wrap: nowrap;
+                        flex-wrap: wrap;
                         justify-content: flex-end;
                         max-width: 100%;
                     }
@@ -2082,8 +2200,11 @@ if ($editCampaign && isset($editCampaign['id'])) {
                 <table class="table campaigns-table campaigns-table-sortable"
                        data-sort-key="<?= htmlspecialchars($campaignsSortKey, ENT_QUOTES) ?>"
                        data-sort-dir="<?= htmlspecialchars($campaignsSortDir, ENT_QUOTES) ?>"
-                       data-global-sort="1">
+                       data-global-sort="1"
+                       data-currency="<?= htmlspecialchars((string)($userCurrency ?? 'USD'), ENT_QUOTES) ?>">
                     <colgroup>
+                        <col class="col-select">
+                        <col class="col-id">
                         <col class="col-name">
                         <col class="col-source">
                         <col class="col-flow">
@@ -2107,18 +2228,22 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                 return $campaignsSortDir === 'asc' ? '↑' : '↓';
                             };
                             ?>
-                            <th class="sortable-col col-name" data-sort-key="name" data-sort-type="string" title="Sort all campaigns by name">Name <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('name') ?></span></th>
-                            <th class="sortable-col col-source" data-sort-key="traffic_source" data-sort-type="string" title="Sort all campaigns by source">Source <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('traffic_source') ?></span></th>
-                            <th class="sortable-col col-flow" data-sort-key="flow_type" data-sort-type="string" title="Sort all campaigns by flow">Flow <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('flow_type') ?></span></th>
-                            <th class="sortable-col col-status" data-sort-key="status" data-sort-type="string" title="Sort all campaigns by status">Status <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('status') ?></span></th>
-                            <th class="sortable-col col-num" data-sort-key="views" data-sort-type="number" title="Sort all campaigns by views">Views <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('views') ?></span></th>
-                            <th class="sortable-col col-num" data-sort-key="clicks" data-sort-type="number" title="Sort all campaigns by clicks">Clicks <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('clicks') ?></span></th>
-                            <th class="sortable-col col-num" data-sort-key="conv" data-sort-type="number" title="Sort all campaigns by conversions">Conv <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('conv') ?></span></th>
-                            <th class="sortable-col col-money" data-sort-key="cost" data-sort-type="number" title="Sort all campaigns by cost">Cost <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('cost') ?></span></th>
-                            <th class="sortable-col col-money" data-sort-key="revenue" data-sort-type="number" title="Sort all campaigns by revenue">Revenue <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('revenue') ?></span></th>
-                            <th class="sortable-col col-money" data-sort-key="profit" data-sort-type="number" title="Sort all campaigns by profit">Profit <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('profit') ?></span></th>
-                            <th class="sortable-col col-roi" data-sort-key="roi" data-sort-type="number" title="Sort all campaigns by ROI">ROI <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('roi') ?></span></th>
-                            <th class="col-actions">Actions</th>
+                            <th class="col-select" data-col="select" title="Select campaigns">
+                                <input type="checkbox" id="campaign-select-all" aria-label="Select all campaigns on this page">
+                            </th>
+                            <th class="sortable-col col-id" data-col="id" data-sort-key="id" data-sort-type="number" title="Sort all campaigns by ID">ID <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('id') ?></span></th>
+                            <th class="sortable-col col-name" data-col="name" data-sort-key="name" data-sort-type="string" title="Sort all campaigns by name">Name <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('name') ?></span></th>
+                            <th class="sortable-col col-source" data-col="source" data-sort-key="traffic_source" data-sort-type="string" title="Sort all campaigns by source">Source <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('traffic_source') ?></span></th>
+                            <th class="sortable-col col-flow" data-col="flow" data-sort-key="flow_type" data-sort-type="string" title="Sort all campaigns by flow">Flow <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('flow_type') ?></span></th>
+                            <th class="sortable-col col-status" data-col="status" data-sort-key="status" data-sort-type="string" title="Sort all campaigns by status">Status <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('status') ?></span></th>
+                            <th class="sortable-col col-num" data-col="views" data-sort-key="views" data-sort-type="number" title="Sort all campaigns by views">Views <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('views') ?></span></th>
+                            <th class="sortable-col col-num" data-col="clicks" data-sort-key="clicks" data-sort-type="number" title="Sort all campaigns by clicks">Clicks <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('clicks') ?></span></th>
+                            <th class="sortable-col col-num" data-col="conversions" data-sort-key="conv" data-sort-type="number" title="Sort all campaigns by conversions">Conv <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('conv') ?></span></th>
+                            <th class="sortable-col col-money" data-col="cost" data-sort-key="cost" data-sort-type="number" title="Sort all campaigns by cost">Cost <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('cost') ?></span></th>
+                            <th class="sortable-col col-money" data-col="revenue" data-sort-key="revenue" data-sort-type="number" title="Sort all campaigns by revenue">Revenue <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('revenue') ?></span></th>
+                            <th class="sortable-col col-money" data-col="profit" data-sort-key="profit" data-sort-type="number" title="Sort all campaigns by profit">Profit <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('profit') ?></span></th>
+                            <th class="sortable-col col-roi" data-col="roi" data-sort-key="roi" data-sort-type="number" title="Sort all campaigns by ROI">ROI <span class="sort-indicator" aria-hidden="true"><?= $sortIndicator('roi') ?></span></th>
+                            <th class="col-actions" data-col="actions">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -2149,6 +2274,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                 ?>
                                 <tr class="group-header"
                                     data-group-id="<?= htmlspecialchars($groupId, ENT_QUOTES) ?>"
+                                    data-sort-id="0"
                                     data-sort-name="<?= htmlspecialchars($groupName, ENT_QUOTES) ?>"
                                     data-sort-traffic_source=""
                                     data-sort-flow_type=""
@@ -2162,19 +2288,19 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                     data-sort-roi="0"
                                     onclick="toggleGroup('<?= htmlspecialchars($groupId, ENT_QUOTES) ?>')"
                                     style="cursor: pointer; background: #f9f9f9;">
-                                    <td colspan="4" class="col-name" style="font-weight: 600; color: var(--accent); padding: 12px;">
+                                    <td colspan="6" class="col-name" style="font-weight: 600; color: var(--accent); padding: 12px;">
                                         <span id="toggle-<?= htmlspecialchars($groupId, ENT_QUOTES) ?>">▶</span>
                                         📁 <?= htmlspecialchars($groupName) ?>
                                         <span style="color: #999; font-weight: normal; margin-left: 8px;">(<?= count($groupCampaigns) ?> campaigns)</span>
                                 </td>
-                                    <td class="cl-group-stat cl-stat-views col-num" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
-                                    <td class="cl-group-stat cl-stat-clicks col-num" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
-                                    <td class="cl-group-stat cl-stat-conv col-num" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
-                                    <td class="cl-group-stat cl-stat-cost col-money" style="font-size: 12px; font-weight: 600; color: #d32f2f;">—</td>
-                                    <td class="cl-group-stat cl-stat-revenue col-money" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
-                                    <td class="cl-group-stat cl-stat-profit col-money" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
-                                    <td class="cl-group-stat cl-stat-roi col-roi" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
-                                    <td class="col-actions"></td>
+                                    <td class="cl-group-stat cl-stat-views col-num" data-col="views" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
+                                    <td class="cl-group-stat cl-stat-clicks col-num" data-col="clicks" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
+                                    <td class="cl-group-stat cl-stat-conv col-num" data-col="conversions" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
+                                    <td class="cl-group-stat cl-stat-cost col-money" data-col="cost" style="font-size: 12px; font-weight: 600; color: #d32f2f;">—</td>
+                                    <td class="cl-group-stat cl-stat-revenue col-money" data-col="revenue" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
+                                    <td class="cl-group-stat cl-stat-profit col-money" data-col="profit" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
+                                    <td class="cl-group-stat cl-stat-roi col-roi" data-col="roi" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
+                                    <td class="col-actions" data-col="actions"></td>
                             </tr>
                                     <?php foreach ($groupCampaigns as $camp): ?>
                                         <?php renderCampaignRow($camp, true, $trafficSources, $groupId); ?>
@@ -2260,8 +2386,12 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                     <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: var(--spacing-sm);">
                                         <div style="flex: 1;">
                                             <div style="font-weight: 600; font-size: 14px; color: var(--accent); margin-bottom: 4px;">
-                                                <span class="badge" style="background: #eef2f5; color: #475569; font-weight: 600; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-right: 6px;" title="Campaign ID: <?= (int)$camp['id'] ?>">#<?= (int)$camp['id'] ?></span>
+                                                <span class="badge" style="background: #eef2f5; color: #475569; font-weight: 600; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-right: 6px;" title="Campaign ID (use {campaign_id} in offer URLs)">ID <?= (int)$camp['id'] ?></span>
+                                                <?php if (!$permission || $permission->hasPermission(\SimpleKuma\Auth\Permission::PERM_CAMPAIGN_EDIT)): ?>
+                                                <a href="?page=campaigns&action=edit&id=<?= (int)$camp['id'] ?>" class="campaign-list-name-link" style="color: inherit;"><?= htmlspecialchars($camp['name']) ?></a>
+                                                <?php else: ?>
                                                 <?= htmlspecialchars($camp['name']) ?>
+                                                <?php endif; ?>
                                             </div>
                                             <?php if (!empty($camp['tags'])): ?>
                                                 <div style="margin-top: 3px; margin-bottom: 4px; display: flex; flex-wrap: wrap; gap: 4px;">
@@ -2379,8 +2509,12 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: var(--spacing-sm);">
                             <div style="flex: 1;">
                                 <div style="font-weight: 600; font-size: 14px; color: var(--accent); margin-bottom: 4px;">
-                                    <span class="badge" style="background: #eef2f5; color: #475569; font-weight: 600; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-right: 6px;" title="Campaign ID: <?= (int)$camp['id'] ?>">#<?= (int)$camp['id'] ?></span>
+                                    <span class="badge" style="background: #eef2f5; color: #475569; font-weight: 600; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-right: 6px;" title="Campaign ID (use {campaign_id} in offer URLs)">ID <?= (int)$camp['id'] ?></span>
+                                    <?php if (!$permission || $permission->hasPermission(\SimpleKuma\Auth\Permission::PERM_CAMPAIGN_EDIT)): ?>
+                                    <a href="?page=campaigns&action=edit&id=<?= (int)$camp['id'] ?>" class="campaign-list-name-link" style="color: inherit;"><?= htmlspecialchars($camp['name']) ?></a>
+                                    <?php else: ?>
                                     <?= htmlspecialchars($camp['name']) ?>
+                                    <?php endif; ?>
                                 </div>
                                 <?php if (!empty($camp['tags'])): ?>
                                     <div style="margin-top: 3px; margin-bottom: 4px; display: flex; flex-wrap: wrap; gap: 4px;">
@@ -2587,8 +2721,10 @@ if ($editCampaign && isset($editCampaign['id'])) {
 
                         function applyCampaignStats(id, s) {
                             var views = s.views || 0;
+                            var lp = s.lp_clicks || 0;
+                            var direct = s.direct_clicks || 0;
                             // LP CTA + direct-to-offer actions (DTO campaigns have lp_clicks=0)
-                            var clicks = (s.lp_clicks || 0) + (s.direct_clicks || 0);
+                            var clicks = lp + direct;
                             var conv = s.conversions || 0;
                             var cost = s.cost || 0;
                             var revenue = s.revenue || 0;
@@ -2603,6 +2739,12 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                 root.setAttribute('data-sort-revenue', revenue);
                                 root.setAttribute('data-sort-profit', profit);
                                 root.setAttribute('data-sort-roi', roi);
+                                root.setAttribute('data-views', views);
+                                root.setAttribute('data-lp', lp);
+                                root.setAttribute('data-direct', direct);
+                                root.setAttribute('data-conversions', conv);
+                                root.setAttribute('data-cost', String(cost));
+                                root.setAttribute('data-revenue', String(revenue));
 
                                 var el;
                                 el = root.querySelector('.cl-stat-views'); if (el) el.textContent = fmtInt(views);
@@ -2650,6 +2792,17 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                 header.setAttribute('data-sort-revenue', revenue);
                                 header.setAttribute('data-sort-profit', profit);
                                 header.setAttribute('data-sort-roi', roi);
+                                var lpSum = 0, directSum = 0;
+                                rows.forEach(function(row) {
+                                    lpSum += parseFloat(row.getAttribute('data-lp') || '0') || 0;
+                                    directSum += parseFloat(row.getAttribute('data-direct') || '0') || 0;
+                                });
+                                header.setAttribute('data-views', views);
+                                header.setAttribute('data-lp', lpSum);
+                                header.setAttribute('data-direct', directSum);
+                                header.setAttribute('data-conversions', conv);
+                                header.setAttribute('data-cost', String(cost));
+                                header.setAttribute('data-revenue', String(revenue));
                                 var el;
                                 el = header.querySelector('.cl-stat-views'); if (el) el.textContent = fmtInt(views);
                                 el = header.querySelector('.cl-stat-clicks'); if (el) el.textContent = fmtInt(clicks);
@@ -2730,6 +2883,9 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                 });
                                 refreshGroupTotals();
                                 clearStatsLoading();
+                                if (window.KumaCampaignListColumns && typeof window.KumaCampaignListColumns.apply === 'function') {
+                                    window.KumaCampaignListColumns.apply();
+                                }
                             })
                             .catch(function(err) {
                                 if (err && (err.name === 'AbortError' || err.code === 20)) {
@@ -2751,6 +2907,9 @@ if ($editCampaign && isset($editCampaign['id'])) {
                         var stringKeys = { name: 1, traffic_source: 1, flow_type: 1, status: 1 };
                         // Header clicks navigate so sort runs on the full filtered set before pagination.
                         table.querySelector('thead').addEventListener('click', function(e) {
+                            if (e.target && (e.target.id === 'campaign-select-all' || (e.target.closest && e.target.closest('.col-select')))) {
+                                return;
+                            }
                             var th = e.target && e.target.closest ? e.target.closest('.sortable-col') : null;
                             if (!th || !table.contains(th)) return;
                             e.preventDefault();
@@ -2775,7 +2934,155 @@ if ($editCampaign && isset($editCampaign['id'])) {
                             window.location = url.toString();
                         });
                     })();
+
+                    (function initCampaignBulkBar() {
+                        var bar = document.getElementById('campaign-bulk-bar');
+                        var table = document.querySelector('.campaigns-table-sortable');
+                        if (!bar || !table) return;
+                        var countEl = document.getElementById('campaign-bulk-count');
+                        var selectAll = document.getElementById('campaign-select-all');
+                        var btnEdit = document.getElementById('campaign-bulk-edit');
+                        var btnClone = document.getElementById('campaign-bulk-clone');
+                        var btnStats = document.getElementById('campaign-bulk-stats');
+                        var btnClear = document.getElementById('campaign-bulk-clear');
+                        var canEdit = bar.getAttribute('data-can-edit') === '1';
+                        var canClone = bar.getAttribute('data-can-clone') === '1';
+                        var csrf = bar.getAttribute('data-csrf') || '';
+
+                        function visibleRowChecks() {
+                            return Array.prototype.slice.call(table.querySelectorAll('tbody tr.campaign-row .campaign-row-select')).filter(function (cb) {
+                                var row = cb.closest('tr');
+                                return row && row.style.display !== 'none';
+                            });
+                        }
+
+                        function selectedChecks() {
+                            return visibleRowChecks().filter(function (cb) { return cb.checked; });
+                        }
+
+                        function selectedIds() {
+                            return selectedChecks().map(function (cb) { return parseInt(cb.value, 10); }).filter(function (id) { return id > 0; });
+                        }
+
+                        function refreshBar() {
+                            var ids = selectedIds();
+                            var n = ids.length;
+                            if (countEl) countEl.textContent = String(n);
+                            if (n > 0) {
+                                bar.classList.add('is-visible');
+                                bar.removeAttribute('hidden');
+                            } else {
+                                bar.classList.remove('is-visible');
+                                bar.setAttribute('hidden', 'hidden');
+                            }
+                            if (btnEdit) {
+                                btnEdit.disabled = !(canEdit && n === 1);
+                                btnEdit.title = n === 1 ? 'Edit selected campaign' : 'Select exactly one campaign to edit';
+                            }
+                            if (btnClone) {
+                                btnClone.disabled = !(canClone && n >= 1);
+                            }
+                            if (btnStats) {
+                                btnStats.disabled = n < 1;
+                            }
+                            if (selectAll) {
+                                var vis = visibleRowChecks();
+                                var checked = vis.filter(function (cb) { return cb.checked; }).length;
+                                selectAll.checked = vis.length > 0 && checked === vis.length;
+                                selectAll.indeterminate = checked > 0 && checked < vis.length;
+                            }
+                        }
+
+                        table.addEventListener('change', function (e) {
+                            if (!e.target || !e.target.classList || !e.target.classList.contains('campaign-row-select')) return;
+                            refreshBar();
+                        });
+
+                        if (selectAll) {
+                            selectAll.addEventListener('change', function () {
+                                var on = !!selectAll.checked;
+                                visibleRowChecks().forEach(function (cb) { cb.checked = on; });
+                                refreshBar();
+                            });
+                        }
+
+                        if (btnClear) {
+                            btnClear.addEventListener('click', function () {
+                                visibleRowChecks().forEach(function (cb) { cb.checked = false; });
+                                if (selectAll) {
+                                    selectAll.checked = false;
+                                    selectAll.indeterminate = false;
+                                }
+                                refreshBar();
+                            });
+                        }
+
+                        if (btnEdit) {
+                            btnEdit.addEventListener('click', function () {
+                                var ids = selectedIds();
+                                if (!canEdit || ids.length !== 1) return;
+                                window.location = '?page=campaigns&action=edit&id=' + ids[0];
+                            });
+                        }
+
+                        if (btnStats) {
+                            btnStats.addEventListener('click', function () {
+                                var ids = selectedIds();
+                                if (ids.length < 1) return;
+                                if (ids.length === 1) {
+                                    window.location = '?page=campaign-stats&campaign_id=' + ids[0];
+                                    return;
+                                }
+                                window.location = '?page=campaign-stats&campaign_ids=' + encodeURIComponent(ids.join(','));
+                            });
+                        }
+
+                        if (btnClone) {
+                            btnClone.addEventListener('click', function () {
+                                var ids = selectedIds();
+                                if (!canClone || ids.length < 1) return;
+                                var msg = ids.length === 1
+                                    ? 'Clone this campaign?'
+                                    : ('Clone ' + ids.length + ' selected campaigns?');
+                                if (!window.confirm(msg)) return;
+
+                                function postClone(id) {
+                                    var body = new URLSearchParams();
+                                    body.set('app_csrf', csrf);
+                                    return fetch('?page=campaigns&action=clone&id=' + encodeURIComponent(String(id)), {
+                                        method: 'POST',
+                                        credentials: 'same-origin',
+                                        headers: {
+                                            'Content-Type': 'application/x-www-form-urlencoded',
+                                            'X-CSRF-Token': csrf
+                                        },
+                                        body: body.toString(),
+                                        redirect: 'follow'
+                                    });
+                                }
+
+                                btnClone.disabled = true;
+                                var chain = Promise.resolve();
+                                ids.forEach(function (id) {
+                                    chain = chain.then(function () { return postClone(id); });
+                                });
+                                chain.then(function () {
+                                    window.location.reload();
+                                }).catch(function () {
+                                    btnClone.disabled = false;
+                                    window.alert('Clone failed. Refresh and try again.');
+                                });
+                            });
+                        }
+
+                        refreshBar();
+                    })();
                 </script>
+                <?php
+                $campListColJs = __DIR__ . '/../public/assets/js/campaign-list-columns.js';
+                $campListColVer = (string) (@filemtime($campListColJs) ?: 1);
+                ?>
+                <script src="<?= ASSETS_BASE_URL ?>/assets/js/campaign-list-columns.js?v=<?= htmlspecialchars($campListColVer) ?>"></script>
             <?php endif; ?>
         </div>
     </div>

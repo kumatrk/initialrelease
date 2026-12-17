@@ -233,8 +233,8 @@
                 var checked = columns.indexOf(col) !== -1 ? ' checked' : '';
                 var id = 'dash-col-' + col;
                 return '<div class="kuma-column-picker-item">' +
-                    '<button type="button" class="dash-col-move" data-dir="-1" data-col="' + col + '" aria-label="Move ' + LABELS[col] + ' earlier">↑</button>' +
-                    '<button type="button" class="dash-col-move" data-dir="1" data-col="' + col + '" aria-label="Move ' + LABELS[col] + ' later">↓</button>' +
+                    '<button type="button" class="kuma-col-move" data-dir="-1" data-col="' + col + '" aria-label="Move ' + LABELS[col] + ' earlier">↑</button>' +
+                    '<button type="button" class="kuma-col-move" data-dir="1" data-col="' + col + '" aria-label="Move ' + LABELS[col] + ' later">↓</button>' +
                     '<label for="' + id + '">' +
                     '<input type="checkbox" id="' + id + '" data-col="' + col + '"' + checked + '> ' +
                     LABELS[col] +
@@ -255,7 +255,7 @@
             });
             picker.addEventListener('click', function (e) {
                 e.stopPropagation();
-                var btn = e.target.closest('.dash-col-move');
+                var btn = e.target.closest('.kuma-col-move');
                 if (!btn) return;
                 e.preventDefault();
                 move(btn.getAttribute('data-col'), Number(btn.getAttribute('data-dir')));
