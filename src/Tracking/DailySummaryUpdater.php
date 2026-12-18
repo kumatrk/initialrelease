@@ -1347,7 +1347,12 @@ class DailySummaryUpdater
     }
 
     /**
-     * Determine whether extraData or UA indicates a bot click.
+     * Whether this click belongs in summary bot_clicks (not Visitors).
+     *
+     * Must stay aligned with Visitor Log / exclude_from_stats: suspected bots that
+     * remain included in stats must increment clicks, not bot_clicks. Parking every
+     * non-human classification in bot_clicks caused Campaign Stats / idle list
+     * Visitors=0 (or Conv≫Views) while Visitor Log still listed the rows.
      *
      * @param array<string, mixed>|null $extraData
      */
@@ -1357,10 +1362,7 @@ class DailySummaryUpdater
             return true;
         }
         if (is_array($extraData) && isset($extraData['bot']) && is_array($extraData['bot'])) {
-            $classification = $extraData['bot']['classification'] ?? null;
-            if ($classification !== null && $classification !== 'human') {
-                return true;
-            }
+            // Only bot-bucket when excluded from visitor stats (known bots / crawlers).
             if (!empty($extraData['bot']['exclude_from_stats'])) {
                 return true;
             }

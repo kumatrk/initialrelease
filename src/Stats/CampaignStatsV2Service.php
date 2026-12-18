@@ -67,7 +67,8 @@ class CampaignStatsV2Service
                         $summaryDateTo,
                         $filters
                     );
-                    if ($preAgg !== null) {
+                    // Reject Kelson-class summary (Visitors in bot_clicks / Conv≫Views).
+                    if ($preAgg !== null && !TimezoneSummaryBlend::summaryVisitorTotalsSuspect($preAgg)) {
                         ReportingQueryCancel::throwIfAborted();
                         return $this->buildSummaryFromTotals(
                             $campaignId,
@@ -114,7 +115,9 @@ class CampaignStatsV2Service
                         $timezone,
                         $filters
                     );
-                    if ($blended !== null) {
+                    if ($blended !== null
+                        && !TimezoneSummaryBlend::summaryVisitorTotalsSuspect($blended['totals'] ?? [])
+                    ) {
                         ReportingQueryCancel::throwIfAborted();
                         return $this->buildSummaryFromTotals(
                             $campaignId,

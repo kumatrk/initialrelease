@@ -73,6 +73,14 @@ final class CampaignListStatsService
         } elseif (Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcFrom, $utcTo)) {
             if (TimezoneSummaryBlend::isSummaryReliable($this->db, $campaignIds, $summaryDateFrom, $summaryDateTo)) {
                 $metrics = $this->queryMetricsFromSummary($campaignIds, $summaryDateFrom, $summaryDateTo);
+                // Batch reliability can pass on healthy campaigns while one Zeydoo/push
+                // row still has Visitors parked in bot_clicks — overlay those from raw.
+                $metrics = $this->overlaySuspectSummaryCampaignsFromRaw(
+                    $metrics,
+                    $campaignIds,
+                    $utcFrom,
+                    $utcTo
+                );
             } else {
                 $metrics = $this->queryMetricsFromRaw($campaignIds, $utcFrom, $utcTo);
             }
@@ -85,6 +93,12 @@ final class CampaignListStatsService
                 $metrics = $this->queryMetricsFromRaw($campaignIds, $utcFrom, $utcTo);
             } else {
                 $metrics = $this->queryMetricsBlended($campaignIds, $utcFrom, $utcTo);
+                $metrics = $this->overlaySuspectSummaryCampaignsFromRaw(
+                    $metrics,
+                    $campaignIds,
+                    $utcFrom,
+                    $utcTo
+                );
             }
         }
 
@@ -291,14 +305,53 @@ final class CampaignListStatsService
     }
 
     /**
+     * Re-query raw for campaigns whose summary visitors look skewed (Kelson class).
+     * Keeps the fast summary path for the rest of the page.
+     *
+     * @param array<int, array<string, mixed>> $metrics
      * @param list<int> $campaignIds
-     * @return array<int, array{views: int, lp_clicks: int, direct_clicks: int, conversions: int, manual_cost: float, revenue: float}>
+     * @return array<int, array<string, mixed>>
+     */
+    private function overlaySuspectSummaryCampaignsFromRaw(
+        array $metrics,
+        array $campaignIds,
+        string $utcFrom,
+        string $utcTo
+    ): array {
+        $suspectIds = [];
+        foreach ($campaignIds as $id) {
+            $m = $metrics[$id] ?? null;
+            if ($m === null) {
+                continue;
+            }
+            if (TimezoneSummaryBlend::summaryVisitorTotalsSuspect($m)) {
+                $suspectIds[] = $id;
+            }
+        }
+        if ($suspectIds === []) {
+            return $metrics;
+        }
+        $raw = $this->queryMetricsFromRaw($suspectIds, $utcFrom, $utcTo);
+        foreach ($suspectIds as $id) {
+            if (isset($raw[$id])) {
+                $metrics[$id] = $raw[$id];
+            }
+        }
+
+        return $metrics;
+    }
+
+    /**
+     * @param list<int> $campaignIds
+     * @return array<int, array{views: int, lp_clicks: int, direct_clicks: int, conversions: int, bot_clicks: int, manual_cost: float, revenue: float}>
      */
     private function queryMetricsFromSummary(array $campaignIds, string $dateFrom, string $dateTo): array
     {
         $placeholders = implode(',', array_fill(0, count($campaignIds), '?'));
         $types = str_repeat('i', count($campaignIds)) . 'ss';
         $params = array_merge($campaignIds, [$dateFrom, $dateTo]);
+        $hasBotCol = \SimpleKuma\Database\SchemaProbe::columnExists($this->db, 'clicks_daily_summary', 'bot_clicks');
+        $botSel = $hasBotCol ? 'COALESCE(SUM(s.bot_clicks), 0) AS bot_clicks,' : '0 AS bot_clicks,';
 
         $sql = "
             SELECT
@@ -307,6 +360,7 @@ final class CampaignListStatsService
                 COALESCE(SUM(s.lp_clicks), 0) AS lp_clicks,
                 COALESCE(SUM(s.direct_clicks), 0) AS direct_clicks,
                 COALESCE(SUM(s.conversions), 0) AS conversions,
+                {$botSel}
                 COALESCE(SUM(s.cost), 0) AS manual_cost,
                 COALESCE(SUM(s.revenue), 0) AS revenue
             FROM clicks_daily_summary s
@@ -332,6 +386,7 @@ final class CampaignListStatsService
                 'lp_clicks' => (int)$row['lp_clicks'],
                 'direct_clicks' => (int)$row['direct_clicks'],
                 'conversions' => (int)$row['conversions'],
+                'bot_clicks' => (int)($row['bot_clicks'] ?? 0),
                 'manual_cost' => (float)$row['manual_cost'],
                 'revenue' => (float)$row['revenue'],
             ];
@@ -386,6 +441,7 @@ final class CampaignListStatsService
                     'lp_clicks' => (int)$row['lp_clicks'],
                     'direct_clicks' => (int)$row['direct_clicks'],
                     'conversions' => 0,
+                    'bot_clicks' => 0,
                     'manual_cost' => (float)$row['manual_cost'],
                     'revenue' => 0.0,
                 ];
@@ -430,6 +486,7 @@ final class CampaignListStatsService
                         'lp_clicks' => 0,
                         'direct_clicks' => 0,
                         'conversions' => 0,
+                        'bot_clicks' => 0,
                         'manual_cost' => 0.0,
                         'revenue' => 0.0,
                     ];

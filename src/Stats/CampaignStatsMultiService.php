@@ -65,8 +65,10 @@ final class CampaignStatsMultiService
                         $summaryDateTo,
                         $filters
                     );
-                    if ($totals !== null) {
+                    if ($totals !== null && !TimezoneSummaryBlend::summaryVisitorTotalsSuspect($totals)) {
                         $source = 'pre_aggregate';
+                    } else {
+                        $totals = null;
                     }
                 }
             } else {

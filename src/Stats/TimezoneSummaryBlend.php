@@ -10,6 +10,28 @@ namespace SimpleKuma\Stats;
  */
 final class TimezoneSummaryBlend
 {
+    /**
+     * True when summary visitor totals look like the Kelson bot_clicks skew
+     * (Visitors undercount vs Visitor Log / conversions).
+     *
+     * @param array<string, mixed> $totals keys: visitors|views|clicks, bot_clicks, conversions, manual_cost|cost
+     */
+    public static function summaryVisitorTotalsSuspect(array $totals): bool
+    {
+        $views = (int)($totals['visitors'] ?? $totals['views'] ?? $totals['clicks'] ?? 0);
+        $bots = (int)($totals['bot_clicks'] ?? 0);
+        $conv = (int)($totals['conversions'] ?? 0);
+        $cost = (float)($totals['manual_cost'] ?? $totals['cost'] ?? 0);
+        if ($conv > $views) {
+            return true;
+        }
+        if ($views === 0 && ($bots > 0 || $conv > 0 || $cost > 0.0)) {
+            return true;
+        }
+
+        return $bots > $views;
+    }
+
     /** Bumped by clearReliabilityMemo so stale APCu/file entries are ignored. */
     private static int $reliabilityGeneration = 0;
 
@@ -255,6 +277,11 @@ final class TimezoneSummaryBlend
         $stmt->close();
         $summaryClicks = (int)($sumRow['summary_clicks'] ?? 0);
         $summaryBots = (int)($sumRow['summary_bots'] ?? 0);
+        // Visitor KPIs read SUM(clicks) only. If bot_clicks dominate, summary is the
+        // Kelson class (suspected traffic parked in bot_clicks) — force lean/raw.
+        if ($hasBotCol && $summaryBots > $summaryClicks) {
+            return false;
+        }
         // Target for raw COUNT(*): included visitors + excluded bots when tracked.
         $summaryComparable = $hasBotCol ? ($summaryClicks + $summaryBots) : $summaryClicks;
 

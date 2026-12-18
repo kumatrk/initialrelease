@@ -1,3 +1,22 @@
+# Simple Kuma Tracker Version 1.1.5.54
+
+## Changes in 1.1.5.54
+
+### Hotfix: Campaign Stats / list Visitors undercount (Kelson / Zeydoo)
+- Idle **Campaigns** list and **Campaign Stats** could show **0 (or very low) Visitors** with real Conversions / Cost, while **Visitor Log** and a name search showed the correct click counts
+- Cause: included `suspected_bot` traffic was written to summary `bot_clicks` instead of `clicks`; Visitor KPIs read `SUM(clicks)` only. Batch “summary reliable?” on a full page of campaigns could stay on pre-agg and hide one skewed campaign
+- **Write path:** `DailySummaryUpdater::isBotClick` now matches Visitor Log — only `exclude_from_stats` / Meta crawlers go to `bot_clicks`
+- **Read path:** summary reliability fails when `bot_clicks > clicks`; Campaign Stats rejects skewed pre-agg and uses lean; campaign list overlays only suspect rows from raw (healthy campaigns stay on summary)
+- Pre-ship Phase 1 hard-asserts this class (batch list + V2)
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged (**no Deploy Worker** required for this reporting fix)
+- Existing skewed `clicks_daily_summary` rows are corrected on read (lean/raw overlay); new clicks write correctly going forward
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.53
 
 ## Changes in 1.1.5.53
