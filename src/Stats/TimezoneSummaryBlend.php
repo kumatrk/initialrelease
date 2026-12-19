@@ -29,7 +29,9 @@ final class TimezoneSummaryBlend
             return true;
         }
 
-        return $bots > $views;
+        // Any parked bot_clicks can hide included suspected_bot visitors after the
+        // hourly rebuild (Kelson: 58 visitors + 44 bots, bots not > views).
+        return $bots > 0;
     }
 
     /** Bumped by clearReliabilityMemo so stale APCu/file entries are ignored. */

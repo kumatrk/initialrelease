@@ -1,3 +1,22 @@
+# Simple Kuma Tracker Version 1.1.5.55
+
+## Changes in 1.1.5.55
+
+### Hotfix: hourly summary rebuild undid Visitor counts
+- After **1.1.5.54**, Campaign list / Campaign Stats could look correct, then **drop Visitors about an hour later** while conversions and cost stayed the same
+- Cause: cron `update-daily-summaries.php` still parked included `suspected_bot` clicks in `bot_clicks`. Rebuild also left `bot_clicks` smaller than `clicks` (e.g. 58 visitors + 44 bots), so the 1.1.5.54 read fallback did not fire
+- Rebuild + lean Bot % now match Visitor Log (`exclude_from_stats` / crawler UA only); rebuild UA checks are NULL-safe so clicks without a UA stay in Visitors
+- Read fallback treats **any** summary `bot_clicks > 0` as suspect until the grain is rebuilt; Dashboard overview / campaign table use the same check
+- Pre-ship Phase 1 now scans the hourly rebuild script and asserts the 58/44 class
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged (**no Deploy Worker** required)
+- After Update Now, wait for the hourly summary cron **or** run `php scripts/update-daily-summaries.php` so historical days rebuild with the corrected split. Until then, stats fall back off skewed summary rows
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.54
 
 ## Changes in 1.1.5.54

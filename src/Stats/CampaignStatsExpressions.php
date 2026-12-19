@@ -218,11 +218,20 @@ class CampaignStatsExpressions
         $facebookUa = self::FACEBOOK_CRAWLER_UA_FRAGMENT;
         $metaAdsUa = self::META_EXTERNAL_ADS_UA_FRAGMENT;
 
+        // Align with DailySummaryUpdater::isBotClick: included soft-classified clicks stay Visitors.
+        if ($usePersistedFlag) {
+            return "COUNT(DISTINCT CASE
+                WHEN {$clAlias}.exclude_from_stats = 1
+                     OR {$clAlias}.ua LIKE '%{$facebookUa}%' OR {$clAlias}.ua LIKE '%{$metaAdsUa}%'
+                THEN {$clAlias}.id
+                ELSE NULL
+            END)";
+        }
+
         return "COUNT(DISTINCT CASE
             WHEN {$clAlias}.ua LIKE '%{$facebookUa}%' OR {$clAlias}.ua LIKE '%{$metaAdsUa}%'
-                 OR {$clAlias}.extra_json LIKE '%\"classification\":\"known_bot\"%'
-                 OR {$clAlias}.extra_json LIKE '%\"classification\":\"suspected_bot\"%'
                  OR {$clAlias}.extra_json LIKE '%\"exclude_from_stats\":true%'
+                 OR {$clAlias}.extra_json LIKE '%\"classification\":\"known_bot\"%'
             THEN {$clAlias}.id
             ELSE NULL
         END)";

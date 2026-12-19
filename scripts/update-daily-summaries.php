@@ -128,12 +128,25 @@ foreach ($datesToProcess as $summaryDate) {
             $hasOptinsCol = true;
         }
 
+        // Must match DailySummaryUpdater::isBotClick / Visitor Log:
+        // suspected_bot with exclude_from_stats=0 stays in clicks (Visitors).
+        // Hourly rebuild used to park suspected_bot in bot_clicks and undo the
+        // on-write fix (Kelson 101 → 58 an hour later).
         $fbUa = CampaignStatsExpressions::FACEBOOK_CRAWLER_UA_FRAGMENT;
         $metaUa = CampaignStatsExpressions::META_EXTERNAL_ADS_UA_FRAGMENT;
-        $botCond = "(cl.ua LIKE '%{$fbUa}%' OR cl.ua LIKE '%{$metaUa}%'
-            OR cl.extra_json LIKE '%\"classification\":\"known_bot\"%'
-            OR cl.extra_json LIKE '%\"classification\":\"suspected_bot\"%'
-            OR cl.extra_json LIKE '%\"exclude_from_stats\":true%')";
+        $hasExcludeFlag = false;
+        $colEx = $db->query("SHOW COLUMNS FROM clicks LIKE 'exclude_from_stats'");
+        if ($colEx && $colEx->num_rows > 0) {
+            $hasExcludeFlag = true;
+        }
+        if ($hasExcludeFlag) {
+            $botCond = "(cl.exclude_from_stats = 1
+                OR IFNULL(cl.ua,'') LIKE '%{$fbUa}%' OR IFNULL(cl.ua,'') LIKE '%{$metaUa}%')";
+        } else {
+            $botCond = "(IFNULL(cl.ua,'') LIKE '%{$fbUa}%' OR IFNULL(cl.ua,'') LIKE '%{$metaUa}%'
+                OR cl.extra_json LIKE '%\"exclude_from_stats\":true%'
+                OR cl.extra_json LIKE '%\"classification\":\"known_bot\"%')";
+        }
 
         if ($hasOptinsCol) {
             $convCase = ConversionStatsClassifier::conversionCountCaseSql('event_key', $db);

@@ -6,6 +6,7 @@ namespace SimpleKuma\Stats;
 
 use mysqli;
 use SimpleKuma\Database\ClicksTableResolver;
+use SimpleKuma\Database\SchemaProbe;
 use SimpleKuma\Facebook\FacebookCostAggregator;
 use SimpleKuma\GoogleAds\GoogleAdsCostAggregator;
 use SimpleKuma\Utils\Formatter;
@@ -120,6 +121,10 @@ final class DashboardStatsService
             if (TimezoneSummaryBlend::isSummaryReliable($this->db, $scopeIds, $summaryDateFrom, $summaryDateTo)) {
                 $totals = $this->queryOverviewTotalsFromSummary($summaryDateFrom, $summaryDateTo, $allowedStatuses);
                 $source = 'pre_aggregate';
+                if (TimezoneSummaryBlend::summaryVisitorTotalsSuspect($totals)) {
+                    $totals = $this->queryOverviewTotalsFromRaw($utcFrom, $utcTo, $allowedStatuses);
+                    $source = 'raw_clicks';
+                }
             } else {
                 $totals = $this->queryOverviewTotalsFromRaw($utcFrom, $utcTo, $allowedStatuses);
                 $source = 'raw_clicks';
@@ -131,6 +136,10 @@ final class DashboardStatsService
             } else {
                 $totals = $this->queryOverviewTotalsBlended($segments, $allowedStatuses);
                 $source = TimezoneSummaryBlend::resolveSource($segments);
+                if ($source !== 'raw_clicks' && TimezoneSummaryBlend::summaryVisitorTotalsSuspect($totals)) {
+                    $totals = $this->queryOverviewTotalsFromRaw($utcFrom, $utcTo, $allowedStatuses);
+                    $source = 'raw_clicks';
+                }
             }
         }
 
@@ -262,6 +271,13 @@ final class DashboardStatsService
             if (TimezoneSummaryBlend::isSummaryReliable($this->db, $scopeIds, $summaryDateFrom, $summaryDateTo)) {
                 $campaignRows = $this->queryCampaignRowsFromSummary($summaryDateFrom, $summaryDateTo, $allowedStatuses);
                 $source = 'pre_aggregate';
+                foreach ($campaignRows as $campRow) {
+                    if (TimezoneSummaryBlend::summaryVisitorTotalsSuspect($campRow)) {
+                        $campaignRows = $this->queryCampaignRowsFromRaw($utcFrom, $utcTo, $allowedStatuses);
+                        $source = 'raw_clicks';
+                        break;
+                    }
+                }
             } else {
                 $campaignRows = $this->queryCampaignRowsFromRaw($utcFrom, $utcTo, $allowedStatuses);
                 $source = 'raw_clicks';
@@ -273,6 +289,15 @@ final class DashboardStatsService
             } else {
                 $campaignRows = $this->queryCampaignRowsBlended($segments, $allowedStatuses);
                 $source = TimezoneSummaryBlend::resolveSource($segments);
+                if ($source !== 'raw_clicks') {
+                    foreach ($campaignRows as $campRow) {
+                        if (TimezoneSummaryBlend::summaryVisitorTotalsSuspect($campRow)) {
+                            $campaignRows = $this->queryCampaignRowsFromRaw($utcFrom, $utcTo, $allowedStatuses);
+                            $source = 'raw_clicks';
+                            break;
+                        }
+                    }
+                }
             }
         }
 
@@ -577,6 +602,10 @@ final class DashboardStatsService
                 COALESCE(SUM(s.lp_clicks), 0) AS lp_clicks,
                 COALESCE(SUM(s.conversions), 0) AS conversions,
                 COALESCE(SUM(s.revenue), 0) AS revenue,
+                " . (SchemaProbe::columnExists($this->db, 'clicks_daily_summary', 'bot_clicks')
+                    ? 'COALESCE(SUM(s.bot_clicks), 0)'
+                    : '0') . " AS bot_clicks,
+                COALESCE(SUM(s.cost), 0) AS cost,
                 COUNT(DISTINCT CASE WHEN s.clicks > 0 THEN s.campaign_id END) AS active_campaigns
             FROM clicks_daily_summary s
             INNER JOIN campaigns cp ON cp.id = s.campaign_id
@@ -598,6 +627,8 @@ final class DashboardStatsService
             'lp_clicks' => (int)($row['lp_clicks'] ?? 0),
             'conversions' => (int)($row['conversions'] ?? 0),
             'revenue' => (float)($row['revenue'] ?? 0),
+            'bot_clicks' => (int)($row['bot_clicks'] ?? 0),
+            'cost' => (float)($row['cost'] ?? 0),
             'active_campaigns' => (int)($row['active_campaigns'] ?? 0),
         ];
     }
@@ -1018,6 +1049,9 @@ final class DashboardStatsService
                 COALESCE(SUM(s.lp_clicks), 0) AS lp_clicks,
                 COALESCE(SUM(s.direct_clicks), 0) AS direct_clicks,
                 COALESCE(SUM(s.conversions), 0) AS conversions,
+                " . (SchemaProbe::columnExists($this->db, 'clicks_daily_summary', 'bot_clicks')
+                    ? 'COALESCE(SUM(s.bot_clicks), 0)'
+                    : '0') . " AS bot_clicks,
                 COALESCE(SUM(s.cost), 0) AS manual_cost,
                 COALESCE(SUM(s.revenue), 0) AS revenue,
                 0 AS invalid_clicks
