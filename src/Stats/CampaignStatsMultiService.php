@@ -77,7 +77,9 @@ final class CampaignStatsMultiService
                 $segments = TimezoneSummaryBlend::segments($utcRange['from'], $utcRange['to']);
                 if (TimezoneSummaryBlend::resolveSource($segments) !== 'raw_clicks') {
                     $blended = $this->querySummaryTotalsBlendedMulti($campaignIds, $segments, $filters);
-                    if ($blended !== null) {
+                    if ($blended !== null
+                        && !TimezoneSummaryBlend::summaryVisitorTotalsSuspect($blended['totals'] ?? [])
+                    ) {
                         $totals = $blended['totals'];
                         $source = $blended['source'];
                     }

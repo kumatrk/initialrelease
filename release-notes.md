@@ -1,3 +1,23 @@
+# Simple Kuma Tracker Version 1.1.5.56
+
+## Changes in 1.1.5.56
+
+### Hotfix: Campaign Stats Last 30 timeout after 1.1.5.55
+- After **1.1.5.55**, Campaign Stats **Last 30** could sit on the loading skeleton and then show **Couldn't load this report**, including campaigns with only ~100 visits/day. **Last 7** could still load, slowly
+- Cause: the 1.1.5.55 visitor hotfix treated **any** summary `bot_clicks > 0` as suspect. Healthy campaigns still have real excluded/crawler bots, so Last 30 left the fast summary path and scanned clicks across the account until `max_statement_time`
+- Healthy rebuilt summaries with real bots now stay on pre-agg / timezone hybrid. The Kelson visitor-undercount fallback still fires for Conv ≫ Visitors, 0 visitors with bots/conversions/cost, or bots dominating visitors
+- Combine / All campaigns Last 30 uses the same check on the non-UTC hybrid path
+- Pre-ship Phase 1 and Phase 5 now load Last 7 and Last 30 on a campaign with `bot_clicks > 0` and fail if those ranges leave the summary path
+- No click-row repair is required. Update Now is enough; waiting for the hourly summary cron is not required for this timeout
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged (**no Deploy Worker** required)
+- Existing 1.1.5.54 / 1.1.5.55 installs can Update Now immediately
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.55
 
 ## Changes in 1.1.5.55
