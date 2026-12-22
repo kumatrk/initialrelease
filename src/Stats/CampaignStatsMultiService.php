@@ -418,6 +418,7 @@ final class CampaignStatsMultiService
         $slice = array_slice($rows, ($page - 1) * $perPage, $perPage);
 
         $totals = [
+            'visitors' => 0,
             'clicks' => 0,
             'lp_clicks' => 0,
             'conversions' => 0,
@@ -430,6 +431,7 @@ final class CampaignStatsMultiService
         ];
         foreach ($rows as $row) {
             $totals['clicks'] += (int) ($row['clicks'] ?? 0);
+            $totals['visitors'] += (int) ($row['clicks'] ?? $row['visitors'] ?? 0);
             $totals['lp_clicks'] += (int) ($row['lp_clicks'] ?? $row['action_clicks'] ?? 0);
             $totals['conversions'] += (int) ($row['conversions'] ?? 0);
             $totals['cost'] += (float) ($row['cost'] ?? 0);
@@ -1336,30 +1338,21 @@ final class CampaignStatsMultiService
         }
         $timezoneOffset = CampaignStatsExpressions::mysqlTimezoneOffset($timezone, $dateFrom);
         $useUtcHour = ($timezoneOffset === '+00:00' || strtoupper($timezone) === 'UTC');
-        try {
-            $userTz = new \DateTimeZone($timezone);
-            $utcTz = new \DateTimeZone('UTC');
-            $dayStartLocal = new \DateTimeImmutable($dateFrom . ' 00:00:00', $userTz);
-            $utcDayStart = $dayStartLocal->setTimezone($utcTz)->format('Y-m-d H:i:s');
-        } catch (\Exception $e) {
-            $utcDayStart = $utcFrom;
-            $useUtcHour = true;
-        }
 
         // One campaign → campaign_ts; many → cover (with exclude equality above).
         $force = count($campaignIds) === 1
             ? ClicksIndexHints::singleCampaignRangeForce($this->db)
             : ClicksIndexHints::multiCampaignCoverForce($this->db);
 
-        if ($useUtcHour) {
-            $hourExpr = 'HOUR(cl.ts)';
-            $types = str_repeat('i', count($campaignIds)) . 'ss';
-            $params = array_merge($campaignIds, [$utcFrom, $utcTo]);
-        } else {
-            $hourExpr = 'FLOOR(TIMESTAMPDIFF(SECOND, ?, cl.ts) / 3600)';
-            $types = 's' . str_repeat('i', count($campaignIds)) . 'ss';
-            $params = array_merge([$utcDayStart], $campaignIds, [$utcFrom, $utcTo]);
-        }
+        // Hour-of-day across the full range. TIMESTAMPDIFF from range-start midnight
+        // only keeps hours 0–23 of the first local day, so Last 7 / Last 30 Combine
+        // Hour undercounts every later day (Kelson-class KPI vs Breakdown mismatch).
+        $safeOffset = preg_match('/^[+-]\d{2}:\d{2}$/', $timezoneOffset) === 1 ? $timezoneOffset : '+00:00';
+        $hourExpr = $useUtcHour
+            ? 'HOUR(cl.ts)'
+            : "HOUR(CONVERT_TZ(cl.ts, '+00:00', '{$safeOffset}'))";
+        $types = str_repeat('i', count($campaignIds)) . 'ss';
+        $params = array_merge($campaignIds, [$utcFrom, $utcTo]);
 
         $sql = "
             SELECT {$hourExpr} AS hour,
@@ -1389,15 +1382,9 @@ final class CampaignStatsMultiService
             $stmt->close();
         }
 
-        if ($useUtcHour) {
-            $convHourExpr = 'HOUR(cl.ts)';
-            $convTypes = str_repeat('i', count($campaignIds)) . 'ss';
-            $convParams = array_merge($campaignIds, [$utcFrom, $utcTo]);
-        } else {
-            $convHourExpr = 'FLOOR(TIMESTAMPDIFF(SECOND, ?, cl.ts) / 3600)';
-            $convTypes = 's' . str_repeat('i', count($campaignIds)) . 'ss';
-            $convParams = array_merge([$utcDayStart], $campaignIds, [$utcFrom, $utcTo]);
-        }
+        $convHourExpr = $hourExpr;
+        $convTypes = $types;
+        $convParams = $params;
         $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
         $convSql = "
             SELECT {$convHourExpr} AS hour,

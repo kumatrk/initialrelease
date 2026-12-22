@@ -14,6 +14,9 @@ final class TimezoneSummaryBlend
      * True when summary visitor totals look like the Kelson bot_clicks skew
      * (Visitors undercount vs Visitor Log / conversions).
      *
+     * Conversions above visitors is normal for Propush-style multi-earn on one
+     * click_id. That grain must stay on the fast summary path.
+     *
      * @param array<string, mixed> $totals keys: visitors|views|clicks, bot_clicks, conversions, manual_cost|cost
      */
     public static function summaryVisitorTotalsSuspect(array $totals): bool
@@ -22,9 +25,6 @@ final class TimezoneSummaryBlend
         $bots = (int)($totals['bot_clicks'] ?? 0);
         $conv = (int)($totals['conversions'] ?? 0);
         $cost = (float)($totals['manual_cost'] ?? $totals['cost'] ?? 0);
-        if ($conv > $views) {
-            return true;
-        }
         if ($views === 0 && ($bots > 0 || $conv > 0 || $cost > 0.0)) {
             return true;
         }

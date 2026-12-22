@@ -67,7 +67,7 @@ class CampaignStatsV2Service
                         $summaryDateTo,
                         $filters
                     );
-                    // Reject Kelson-class summary (Visitors in bot_clicks / Conv≫Views).
+                    // Reject Kelson-class summary (0 visitors, or bots dominating visitors).
                     if ($preAgg !== null && !TimezoneSummaryBlend::summaryVisitorTotalsSuspect($preAgg)) {
                         ReportingQueryCancel::throwIfAborted();
                         return $this->buildSummaryFromTotals(
@@ -1021,6 +1021,7 @@ class CampaignStatsV2Service
                     $segment['to'],
                     $userTimezone,
                     $dateFrom,
+                    $dateTo,
                     $parentPath,
                     $filters,
                     $filterKeys,
@@ -1044,6 +1045,7 @@ class CampaignStatsV2Service
         string $utcTo,
         string $userTimezone,
         string $dateFrom,
+        string $dateTo,
         array $parentPath,
         CampaignStatsQueryFilters $filters,
         array $filterKeys,
@@ -1059,6 +1061,7 @@ class CampaignStatsV2Service
             $utcTo,
             $userTimezone,
             $dateFrom,
+            $dateTo,
             $parentPath,
             $filters,
             $filterKeys
@@ -2192,6 +2195,7 @@ class CampaignStatsV2Service
                 $utcTo,
                 $userTimezone,
                 $dateFrom,
+                $dateTo,
                 $parentPath,
                 $filters,
                 $filterKeys
@@ -2281,6 +2285,58 @@ class CampaignStatsV2Service
         $stmt->close();
 
         return $this->paginateBreakdownRows($allRows, $groupBy, $dateFrom, $dateTo, $page, $perPage, $sort, $order);
+    }
+
+    /**
+     * Proportional lp/cost totals for lean breakdown. Prefer daily summary when the
+     * window is the full UTC-aligned range and visitor grain is reliable.
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     * @return array{visitors: int, lp_clicks: int, direct_clicks: int, conversions: int, manual_cost: float, revenue: float}|null
+     */
+    private function queryBreakdownShareTotals(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        string $userTimezone,
+        string $dateFrom,
+        string $dateTo,
+        CampaignStatsQueryFilters $filters,
+        array $parentPath,
+        string $timezoneOffset
+    ): ?array {
+        if ($parentPath === []
+            && $this->preAggregateReader->canUseSummary($filters)
+            && Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcFrom, $utcTo)
+        ) {
+            $fullUtc = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $userTimezone);
+            $windowIsFullRange = ((string) ($fullUtc['from'] ?? '') === $utcFrom)
+                && ((string) ($fullUtc['to'] ?? '') === $utcTo);
+            if ($windowIsFullRange) {
+                $summaryDateFrom = substr($utcFrom, 0, 10);
+                $summaryDateTo = substr($utcTo, 0, 10);
+                if (TimezoneSummaryBlend::isSummaryReliable($this->db, [$campaignId], $summaryDateFrom, $summaryDateTo)) {
+                    $preAgg = $this->preAggregateReader->querySummaryTotals(
+                        $campaignId,
+                        $summaryDateFrom,
+                        $summaryDateTo,
+                        $filters
+                    );
+                    if ($preAgg !== null && !TimezoneSummaryBlend::summaryVisitorTotalsSuspect($preAgg)) {
+                        return $preAgg;
+                    }
+                }
+            }
+        }
+
+        return $this->queryLeanSummaryTotals(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $filters,
+            $parentPath,
+            $timezoneOffset
+        );
     }
 
     /**
@@ -2427,6 +2483,7 @@ class CampaignStatsV2Service
         string $utcTo,
         string $userTimezone,
         string $dateFrom,
+        string $dateTo,
         array $parentPath,
         CampaignStatsQueryFilters $filters,
         array $filterKeys
@@ -2445,7 +2502,7 @@ class CampaignStatsV2Service
         // SUM(lp_click)/SUM(cost) on idx_campaign_ts forces fat row lookups (~8s/75k) and
         // a second clicks→conversions join doubles that past max_statement_time (Hermes
         // "Couldn't load breakdown"). Cover/offer/time indexes stay index-only for COUNT(*);
-        // lp/cost/conv come from queryLeanSummaryTotals (cover + conv-first).
+        // lp/cost/conv come from queryBreakdownShareTotals (summary when eligible, else lean cover + conv-first).
         $indexOnlyCounts = true;
         $skipLabelJoin = in_array($dim, ['offer', 'landing'], true);
 
@@ -2539,10 +2596,13 @@ class CampaignStatsV2Service
             // Nest expands must scope totals to the offer/landing parent — campaign-wide
             // share would mis-allocate lp/conv under a single offer.
             $shareParentPath = $this->parentPathIsOnlyOfferOrLanding($parentPath) ? $parentPath : [];
-            $scopedTotals = $this->queryLeanSummaryTotals(
+            $scopedTotals = $this->queryBreakdownShareTotals(
                 $campaignId,
                 $utcFrom,
                 $utcTo,
+                $userTimezone,
+                $dateFrom,
+                $dateTo,
                 $filters,
                 $shareParentPath,
                 $timezoneOffset

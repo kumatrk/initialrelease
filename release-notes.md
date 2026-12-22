@@ -1,3 +1,25 @@
+# Simple Kuma Tracker Version 1.1.5.57
+
+## Changes in 1.1.5.57
+
+### Hotfix: Campaign Stats Last 30 timeout when conversions exceed visitors
+- After **1.1.5.56**, Campaign Stats **Last 30** could still time out on campaigns whose conversions are honestly higher than visitors (Propush-style multi-earn / extra payouts on the same `click_id`)
+- Cause: the visitor-undercount fallback treated **Conv ≫ Visitors** as a skewed summary. Those campaigns left the fast summary path and scanned clicks until `max_statement_time`. Visitor counts already matched the Visitor Log
+- Conversions above visitors now stay on pre-agg / timezone hybrid. The undercount fallback still fires for **0 visitors** with bots/conversions/cost, or **bots dominating visitors**
+- Hour / lean Breakdown share totals prefer daily summary when the window is UTC-aligned, full-range, reliable, and unscoped
+- Combine / All campaigns Hour in a non-UTC timezone now buckets **hour-of-day across the full Last 7 / Last 30 range** (previously only the first local day was counted)
+- Combine Breakdown totals include **Visitors**, so the totals row matches the KPI cards
+- Pre-ship Phase 1 and Phase 5 assert Propush `conv > visitors` stays on the summary path, and Combine Hour in `America/Los_Angeles` matches KPI visitors
+- No click-row repair is required. Update Now is enough
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged (**no Deploy Worker** required)
+- Existing 1.1.5.54 / 1.1.5.55 / 1.1.5.56 installs can Update Now immediately
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.56
 
 ## Changes in 1.1.5.56
