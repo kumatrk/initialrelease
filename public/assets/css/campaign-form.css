@@ -900,3 +900,82 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* Landing Page CTA guide: follow theme tokens (inline light colors otherwise stay bright on Dark/Midnight). */
+#standard-cta-guide-panel {
+    background: var(--surface, #fff) !important;
+    color: var(--text-primary, #333) !important;
+    border-color: var(--accent) !important;
+}
+
+#standard-cta-guide-panel h3,
+#standard-cta-guide-panel p,
+#standard-cta-guide-panel label,
+#standard-cta-guide-panel summary,
+#standard-cta-guide-panel strong {
+    color: inherit;
+}
+
+#standard-cta-guide-panel p[style*="color: #333"],
+#standard-cta-guide-panel p[style*="color:#333"],
+#standard-cta-guide-panel label[style*="color: #333"],
+#standard-cta-guide-panel label[style*="color:#333"] {
+    color: var(--text-primary, #333) !important;
+}
+
+#standard-cta-guide-panel p[style*="color: #666"],
+#standard-cta-guide-panel p[style*="color:#666"],
+#standard-cta-guide-panel p[style*="color: #555"],
+#standard-cta-guide-panel p[style*="color:#555"],
+#standard-cta-guide-panel span[style*="color: #666"],
+#standard-cta-guide-panel span[style*="color:#666"],
+#standard-cta-guide-panel span[style*="color: #555"],
+#standard-cta-guide-panel span[style*="color:#555"] {
+    color: var(--text-muted, #666) !important;
+}
+
+#standard-cta-guide-panel div[style*="background: #ffffff"],
+#standard-cta-guide-panel div[style*="background:#ffffff"],
+#standard-cta-guide-panel div[style*="background: #fff;"],
+#standard-cta-guide-panel div[style*="background: #fff "],
+#standard-cta-guide-panel div[style*="background:#fff;"],
+#standard-cta-guide-panel div[style*="background: #fafafa"],
+#standard-cta-guide-panel div[style*="background:#fafafa"] {
+    background: var(--surface-raised, var(--color-gray-100, #f8f9fa)) !important;
+    border-color: var(--border-color, #ddd) !important;
+    color: var(--text-primary, #333) !important;
+}
+
+#standard-cta-guide-panel div[style*="background: #fff3cd"],
+#standard-cta-guide-panel div[style*="background:#fff3cd"] {
+    background: var(--color-warning-bg, #fff3cd) !important;
+    border-left-color: var(--color-warning, #ffc107) !important;
+}
+
+#standard-cta-guide-panel div[style*="background: #fff3cd"] p,
+#standard-cta-guide-panel div[style*="background:#fff3cd"] p {
+    color: var(--badge-warning-text, #856404) !important;
+}
+
+#standard-cta-guide-panel code {
+    color: var(--accent) !important;
+}
+
+#standard-cta-guide-panel code[style*="background: #f5f5f5"],
+#standard-cta-guide-panel code[style*="background:#f5f5f5"] {
+    background: var(--input-bg, #f5f5f5) !important;
+    color: var(--text-primary, #333) !important;
+    border-color: var(--border-color, #ddd) !important;
+}
+
+#standard-cta-guide-panel select {
+    background: var(--input-bg, #fff) !important;
+    color: var(--input-text, #333) !important;
+    border-color: var(--accent) !important;
+}
+
+#standard-cta-redirectless > div {
+    background: var(--surface-raised, #fafafa) !important;
+    border-color: var(--border-color, #e0e0e0) !important;
+    color: var(--text-primary, #333) !important;
+}

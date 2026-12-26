@@ -1,3 +1,28 @@
+# Simple Kuma Tracker Version 1.1.5.58
+
+## Changes in 1.1.5.58
+
+### Nested Breakdown expand stays inside the parent row
+- Nested Campaign Stats could show the right Visitors on a parent row (for example Browser Language), then expanded child rows (Zone ID / Placement) that added up to the **campaign** totals instead of that parent
+- Cause: lean nest share used campaign-wide clicks / conversions / cost / revenue unless the parent was Offer or Landing
+- Expand rows now stay scoped to the opened parent for tracker and token nests. Nested JSON children use conversions-first grouping so Conv / Revenue stay on that parent
+- Nest totals stay on the lean / summary path: parent visitor COUNT uses the parent dimension index, lp/cost stay campaign-share × parent visitors, and Meta overlay uses the parent visitor share instead of stamping full campaign ad spend onto country / language / device children
+- Nested JSON token counts scan matching click ids, then read extra_json by primary key so a 100k-click expand stays under the reporting timeout
+- Unfiltered KPI, Last 7 / Last 30, Dashboard, and L0 Placement / Ad Name stay summary / token-daily first
+- No click-row repair is required. Update Now is enough
+
+### Campaign editor: Landing Page CTA panel follows Dark / Midnight
+- **Configure Your Landing Page CTA** stayed a bright light card on Dark and Midnight
+- The panel now uses the selected theme surface and text colors. Tracking snippets are unchanged
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged (**no Deploy Worker** required)
+- Existing 1.1.5.54–1.1.5.57 installs can Update Now immediately
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.57
 
 ## Changes in 1.1.5.57

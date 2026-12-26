@@ -4427,7 +4427,7 @@ whop.track("page");
 
             <!-- CTA Configuration Guide (Only show for LP and Split flows, not DTO) -->
             <?php if (!empty($editCampaign['flow_type']) && $editCampaign['flow_type'] !== 'DTO'): ?>
-            <div id="standard-cta-guide-panel" style="background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%); border: 2px solid var(--accent); border-radius: 8px; padding: 20px; margin-top: 24px;">
+            <div id="standard-cta-guide-panel" class="cta-guide-panel" style="background: var(--surface, #fff); color: var(--text-primary, #333); border: 2px solid var(--accent); border-radius: 8px; padding: 20px; margin-top: 24px;">
                 <h3 id="standard-cta-guide-title" style="margin: 0 0 16px 0; color: var(--accent); font-size: 16px; font-weight: 600; display: flex; align-items: center; gap: 8px;">
                     <span>🔗</span>
                     <span id="standard-cta-guide-title-text">Configure Your Landing Page CTA</span>

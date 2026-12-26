@@ -650,7 +650,8 @@ class CampaignStatsV2Service
                 $utcFrom,
                 $utcTo,
                 $campaign,
-                $parentPath
+                $parentPath,
+                CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom)
             );
         }
 
@@ -704,7 +705,8 @@ class CampaignStatsV2Service
         string $utcFrom,
         string $utcTo,
         ?array $campaign,
-        array $parentPath = []
+        array $parentPath = [],
+        string $timezoneOffset = '+00:00'
     ): array {
         $dim = CampaignStatsExpressions::unwrapDimensionKey($groupBy);
         $aggregator = new FacebookCostAggregator($this->db);
@@ -717,6 +719,18 @@ class CampaignStatsV2Service
 
         // Nested under Ad Set / Ad: allocate that parent's mapped Meta spend, not campaign total.
         $parentPool = $this->parentMappedMetaSpendPool($campaignId, $parentPath, $utcFrom, $utcTo, $campaign);
+        if ($parentPool === null && $parentPath !== []) {
+            // Country / language / device / token parents have no mapped Meta grain.
+            // Keep nest cost on the parent's visitor share so children cannot sum to campaign spend.
+            $parentPool = $this->parentVisitorShareMetaPool(
+                $campaignId,
+                $parentPath,
+                $utcFrom,
+                $utcTo,
+                $campaignTotal,
+                $timezoneOffset
+            );
+        }
         if ($parentPool !== null) {
             $fbTotal = max(0.0, $parentPool);
         }
@@ -725,7 +739,12 @@ class CampaignStatsV2Service
             return $rows;
         }
 
-        if ($dim === 'adset_name' || $dim === 'ad_name') {
+        $parentDim = $parentPath !== []
+            ? CampaignStatsExpressions::unwrapDimensionKey((string) ($parentPath[count($parentPath) - 1]['dimension'] ?? ''))
+            : '';
+        $mapSpendByName = ($dim === 'adset_name' || $dim === 'ad_name')
+            && ($parentPath === [] || $parentDim === 'adset_name' || $parentDim === 'ad_name');
+        if ($mapSpendByName) {
             $byName = $this->mappedMetaSpendByDimensionName($campaignId, $dim, $utcFrom, $utcTo, $campaign);
             if ($byName !== []) {
                 foreach ($rows as &$row) {
@@ -791,6 +810,43 @@ class CampaignStatsV2Service
         $byName = $this->mappedMetaSpendByDimensionName($campaignId, $dim, $utcFrom, $utcTo, $campaign);
 
         return isset($byName[$name]) ? (float) $byName[$name] : 0.0;
+    }
+
+    /**
+     * Meta pool for a non-ad nest (country / language / device / token parent).
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     */
+    private function parentVisitorShareMetaPool(
+        int $campaignId,
+        array $parentPath,
+        string $utcFrom,
+        string $utcTo,
+        float $campaignTotal,
+        string $timezoneOffset = '+00:00'
+    ): ?float {
+        if ($parentPath === [] || $campaignTotal <= 0) {
+            return null;
+        }
+        $filters = new CampaignStatsQueryFilters();
+        $parentVisitors = $this->queryLeanParentVisitorCount(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $filters,
+            $parentPath,
+            $timezoneOffset
+        );
+        $all = $this->queryLeanSummaryTotals($campaignId, $utcFrom, $utcTo, $filters, []);
+        if ($parentVisitors === null || $all === null) {
+            return 0.0;
+        }
+        $allVisitors = (int) ($all['visitors'] ?? 0);
+        if ($allVisitors <= 0) {
+            return 0.0;
+        }
+
+        return $campaignTotal * ($parentVisitors / $allVisitors);
     }
 
     /**
@@ -2208,7 +2264,8 @@ class CampaignStatsV2Service
                     $utcFrom,
                     $utcTo,
                     $campaign,
-                    $parentPath
+                    $parentPath,
+                    CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom)
                 );
             }
 
@@ -2329,6 +2386,26 @@ class CampaignStatsV2Service
             }
         }
 
+        // Tracker/token nests cannot SUM lp/cost on a parent filter without fat row
+        // lookups (~12s / 100k). Keep lp/cost on campaign share × parent visitors,
+        // and take real parent conversions from the conv-first path.
+        if ($parentPath !== [] && !$this->parentPathIsOnlyOfferOrLanding($parentPath)) {
+            $fastNest = $this->queryFastNestShareTotals(
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $userTimezone,
+                $dateFrom,
+                $dateTo,
+                $filters,
+                $parentPath,
+                $timezoneOffset
+            );
+            if ($fastNest !== null) {
+                return $fastNest;
+            }
+        }
+
         return $this->queryLeanSummaryTotals(
             $campaignId,
             $utcFrom,
@@ -2340,8 +2417,235 @@ class CampaignStatsV2Service
     }
 
     /**
+     * Parent-scoped nest totals without SUM(lp_click)/SUM(cost) row lookups.
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     * @return array{visitors: int, lp_clicks: int, direct_clicks: int, conversions: int, manual_cost: float, revenue: float}|null
+     */
+    private function queryFastNestShareTotals(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        string $userTimezone,
+        string $dateFrom,
+        string $dateTo,
+        CampaignStatsQueryFilters $filters,
+        array $parentPath,
+        string $timezoneOffset
+    ): ?array {
+        $campaignTotals = $this->queryBreakdownShareTotals(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $userTimezone,
+            $dateFrom,
+            $dateTo,
+            $filters,
+            [],
+            $timezoneOffset
+        );
+        if ($campaignTotals === null) {
+            return null;
+        }
+        $parentVisitors = $this->queryLeanParentVisitorCount(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $filters,
+            $parentPath,
+            $timezoneOffset
+        );
+        if ($parentVisitors === null) {
+            return null;
+        }
+        $parentConv = $this->queryLeanParentConversionTotals(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $filters,
+            $parentPath,
+            $timezoneOffset
+        );
+        $allVisitors = (int) ($campaignTotals['visitors'] ?? 0);
+        $share = ($allVisitors > 0) ? ($parentVisitors / $allVisitors) : 0.0;
+
+        return [
+            'visitors' => $parentVisitors,
+            'lp_clicks' => (int) round(((int) ($campaignTotals['lp_clicks'] ?? 0)) * $share),
+            'direct_clicks' => (int) round(((int) ($campaignTotals['direct_clicks'] ?? 0)) * $share),
+            'conversions' => (int) ($parentConv['conversions'] ?? 0),
+            'optins' => (int) ($parentConv['optins'] ?? 0),
+            'bot_clicks' => 0,
+            'manual_cost' => round(((float) ($campaignTotals['manual_cost'] ?? 0)) * $share, 4),
+            'revenue' => (float) ($parentConv['revenue'] ?? 0),
+        ];
+    }
+
+    /**
+     * Index-friendly parent visitor COUNT for nest share / Meta overlay.
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     */
+    private function queryLeanParentVisitorCount(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        CampaignStatsQueryFilters $filters,
+        array $parentPath,
+        string $timezoneOffset
+    ): ?int {
+        [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
+        // Do not let clickFilterSql inject exclude_from_stats — country/device indexes
+        // omit that column, and a blind equality forces fat row lookups (~6s / 100k).
+        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', [], false);
+        $force = $this->nestParentCountForceIndex($parentPath);
+        $includedSql = $this->leanIncludedExclusionSql($force, $campaignId, $utcFrom, $utcTo);
+        $sql = "
+            SELECT COUNT(*) AS visitors
+            FROM clicks cl{$force}
+            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}{$parentSql}
+        ";
+        $types = 'iss' . $filterTypes . $parentTypes;
+        $params = array_merge([$campaignId, $utcFrom, $utcTo], $filterParams, $parentParams);
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return null;
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc() ?: [];
+        $stmt->close();
+
+        return (int) ($row['visitors'] ?? 0);
+    }
+
+    /**
+     * Parent conversions/revenue via conversions-first join (idx_ts).
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     * @return array{conversions: int, optins: int, revenue: float}
+     */
+    private function queryLeanParentConversionTotals(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        CampaignStatsQueryFilters $filters,
+        array $parentPath,
+        string $timezoneOffset
+    ): array {
+        [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
+        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', []);
+        $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
+        $includedSql = $hasExclusionFlag ? ' AND cl.exclude_from_stats = 0' : '';
+        $convCount = ConversionStatsClassifier::conversionCountCaseSql('cv.event_key', $this->db);
+        $optCount = ConversionStatsClassifier::optinCountCaseSql('cv.event_key');
+        $revCase = ConversionStatsClassifier::conversionRevenueCaseSql(
+            'cv.event_key',
+            $this->conversionAmountSql('cv'),
+            $this->db
+        );
+        $cvTo = gmdate('Y-m-d H:i:s', strtotime($utcTo . ' UTC') + 14 * 86400);
+        $convForce = $this->conversionsTsForceIndex();
+        $convSql = "
+            SELECT COALESCE(SUM({$convCount}), 0) AS conversions,
+                   COALESCE(SUM({$optCount}), 0) AS optins,
+                   COALESCE(SUM({$revCase}), 0) AS revenue
+            FROM conversions cv{$convForce}
+            INNER JOIN clicks cl ON cl.click_id = cv.click_id
+            WHERE cv.ts >= ? AND cv.ts <= ?
+              AND cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}{$parentSql}
+        ";
+        $conversions = 0;
+        $optins = 0;
+        $revenue = 0.0;
+        $convTypes = 'ssiss' . $filterTypes . $parentTypes;
+        $convParams = array_merge([$utcFrom, $cvTo, $campaignId, $utcFrom, $utcTo], $filterParams, $parentParams);
+        $convStmt = $this->db->prepare($convSql);
+        if ($convStmt !== false) {
+            $convStmt->bind_param($convTypes, ...$convParams);
+            $convStmt->execute();
+            $convRow = $convStmt->get_result()->fetch_assoc() ?: [];
+            $convStmt->close();
+            $conversions = (int) ($convRow['conversions'] ?? 0);
+            $optins = (int) ($convRow['optins'] ?? 0);
+            $revenue = (float) ($convRow['revenue'] ?? 0);
+        }
+
+        return [
+            'conversions' => $conversions,
+            'optins' => $optins,
+            'revenue' => $revenue,
+        ];
+    }
+
+    /**
+     * FORCE INDEX for a nest parent visitor COUNT. Prefer ts-leading composites;
+     * language/isp indexes omit ts and must not be forced on a date-range scan.
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     */
+    private function nestParentCountForceIndex(array $parentPath): string
+    {
+        if ($parentPath === []) {
+            return ClicksIndexHints::singleCampaignRangeForce($this->db);
+        }
+        $parentDim = CampaignStatsExpressions::unwrapDimensionKey(
+            (string) ($parentPath[count($parentPath) - 1]['dimension'] ?? '')
+        );
+        $dimIndex = $this->campaignTsCompositeIndexForDim($parentDim)
+            ?? $this->campaignDimIndexForDim($parentDim);
+        if ($dimIndex !== null) {
+            $force = ClicksIndexHints::forceIndex($this->db, $dimIndex);
+            if ($force !== '') {
+                return $force;
+            }
+        }
+
+        return ClicksIndexHints::singleCampaignRangeForce($this->db);
+    }
+
+    /**
+     * Campaign-leading dim indexes that omit ts (language / isp / connection).
+     * Same indexes L0 already forces for those breakdowns.
+     */
+    private function campaignDimIndexForDim(string $dim): ?string
+    {
+        return match ($dim) {
+            'isp' => 'idx_clicks_campaign_isp',
+            'connection_type' => 'idx_clicks_campaign_connection_type',
+            'language' => 'idx_clicks_campaign_language',
+            default => null,
+        };
+    }
+
+    /**
+     * Campaign + ts + dim composites from migration 118 / Meta generated columns.
+     */
+    private function campaignTsCompositeIndexForDim(string $dim): ?string
+    {
+        return match ($dim) {
+            'offer' => ClicksIndexHints::CAMPAIGN_TS_OFFER,
+            'country' => 'idx_clicks_campaign_ts_country',
+            'region' => 'idx_clicks_campaign_ts_region',
+            'city' => 'idx_clicks_campaign_ts_city',
+            'device' => 'idx_clicks_campaign_ts_device',
+            'device_brand' => 'idx_clicks_campaign_ts_device_brand',
+            'device_model' => 'idx_clicks_campaign_ts_device_model',
+            'os' => 'idx_clicks_campaign_ts_os',
+            'os_version' => 'idx_clicks_campaign_ts_os_version',
+            'browser' => 'idx_clicks_campaign_ts_browser',
+            'browser_version' => 'idx_clicks_campaign_ts_browser_version',
+            'ad_name' => 'idx_clicks_campaign_ts_ad_name_value',
+            'adset_name' => 'idx_clicks_campaign_ts_adset_name_value',
+            'ad_id' => 'idx_clicks_campaign_ts_ad_id',
+            'adset_id' => 'idx_clicks_campaign_ts_adset_id',
+            default => null,
+        };
+    }
+
+    /**
      * Timezone-accurate summary via covering index (no COUNT DISTINCT / fat joins).
-     * Optional $parentPath scopes totals to an offer/landing nest (proportional child metrics).
+     * Optional $parentPath scopes totals to a nest (proportional child metrics).
      *
      * @param list<array{dimension: string, value: string}> $parentPath
      * @return array{visitors: int, lp_clicks: int, direct_clicks: int, conversions: int, manual_cost: float, revenue: float}|null
@@ -2362,10 +2666,17 @@ class CampaignStatsV2Service
         // live on idx_clicks_ts_stats_cover. Putting exclude_from_stats on idx_campaign_ts
         // forces fat row lookups (~8s / 75k) and breaks Offer proportional lean.
         // Nest under offer keeps the offer composite (parent filter selectivity).
+        // Other nest parents stay on campaign_ts: language/isp indexes omit ts, so
+        // forcing them on a date-range SUM walks all-time rows for that campaign.
         $useCoverTotals = $hasExclusionFlag && $parentPath === []
             && ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER) !== '';
         if ($parentPath !== []) {
-            $force = $this->leanBreakdownForceIndex('offer', $parentPath);
+            if ($this->parentPathIsOnlyOfferOrLanding($parentPath)) {
+                $parentDim = (string) ($parentPath[count($parentPath) - 1]['dimension'] ?? 'offer');
+                $force = $this->leanBreakdownForceIndex($parentDim !== '' ? $parentDim : 'offer', $parentPath);
+            } else {
+                $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
+            }
         } elseif ($useCoverTotals) {
             $force = ClicksIndexHints::multiCampaignCoverForce($this->db);
         } else {
@@ -2528,7 +2839,32 @@ class CampaignStatsV2Service
         // lp/cost aggregates stay index-only (more accurate than visitor-share).
         $coverDimMetrics = $dim === 'landing' && $parentPath === []
             && str_contains($force, ClicksIndexHints::TS_STATS_COVER);
+        $usesJsonGroup = str_contains($groupExpr, 'JSON_EXTRACT') || str_contains($groupExpr, 'extra_json');
+        $byKey = [];
+        $usedJsonBatch = false;
+        if ($usesJsonGroup && !$coverDimMetrics) {
+            $jsonCounts = $this->queryLeanJsonBreakdownCounts(
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $groupExpr,
+                $labelExpr,
+                $force,
+                $includedSql,
+                $filterSql,
+                $filterTypes,
+                $filterParams,
+                $parentSql,
+                $parentTypes,
+                $parentParams
+            );
+            if ($jsonCounts !== null) {
+                $byKey = $jsonCounts;
+                $usedJsonBatch = true;
+            }
+        }
 
+        if (!$usedJsonBatch) {
         if ($coverDimMetrics) {
             $sql = "
                 SELECT {$groupExpr} AS group_key
@@ -2584,6 +2920,7 @@ class CampaignStatsV2Service
             ];
         }
         $stmt->close();
+        }
 
         if ($skipLabelJoin && $dim === 'offer' && $byKey !== []) {
             $this->attachOfferLabelsToBreakdownKeys($byKey);
@@ -2593,9 +2930,10 @@ class CampaignStatsV2Service
         }
 
         if ($byKey !== []) {
-            // Nest expands must scope totals to the offer/landing parent — campaign-wide
-            // share would mis-allocate lp/conv under a single offer.
-            $shareParentPath = $this->parentPathIsOnlyOfferOrLanding($parentPath) ? $parentPath : [];
+            // Nest expands must scope totals to the parent row. Campaign-wide share
+            // makes Language → Zone ID (and other tracker × token nests) add up to
+            // the campaign instead of the expanded parent.
+            $shareParentPath = $parentPath;
             $scopedTotals = $this->queryBreakdownShareTotals(
                 $campaignId,
                 $utcFrom,
@@ -2627,9 +2965,10 @@ class CampaignStatsV2Service
             }
 
             // Real per-bucket conversions when the group key is not JSON (conv-first ~0.5s).
-            // JSON token dims stay on visitor-share to avoid extra_json scans.
+            // JSON token dims stay on visitor-share at L0 to avoid extra_json scans.
+            // Nested expands already filter to the parent, so JSON children can use conv-first.
             $usesJson = str_contains($groupExpr, 'JSON_EXTRACT') || str_contains($groupExpr, 'extra_json');
-            if (!$usesJson) {
+            if (!$usesJson || $parentPath !== []) {
                 $this->attachLeanConversionBreakdownByGroup(
                     $byKey,
                     $groupExpr,
@@ -2895,6 +3234,93 @@ class CampaignStatsV2Service
     }
 
     /**
+     * JSON token counts without GROUP BY JSON_EXTRACT on secondary-index row lookups.
+     * Scan matching click ids on the lean index, then read extra_json by primary key.
+     *
+     * @param list<mixed> $filterParams
+     * @param list<mixed> $parentParams
+     * @return array<string, array<string, mixed>>|null null = caller should fall back to SQL GROUP BY
+     */
+    private function queryLeanJsonBreakdownCounts(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        string $groupExpr,
+        ?string $labelExpr,
+        string $force,
+        string $includedSql,
+        string $filterSql,
+        string $filterTypes,
+        array $filterParams,
+        string $parentSql,
+        string $parentTypes,
+        array $parentParams
+    ): ?array {
+        $idSql = "
+            SELECT cl.id
+            FROM clicks cl{$force}
+            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}{$parentSql}
+        ";
+        $types = 'iss' . $filterTypes . $parentTypes;
+        $params = array_merge([$campaignId, $utcFrom, $utcTo], $filterParams, $parentParams);
+        $stmt = $this->db->prepare($idSql);
+        if ($stmt === false) {
+            return null;
+        }
+        $stmt->bind_param($types, ...$params);
+        if (!$stmt->execute()) {
+            $stmt->close();
+            return null;
+        }
+        $result = $stmt->get_result();
+        $ids = [];
+        while ($row = $result->fetch_row()) {
+            $ids[] = (int) $row[0];
+        }
+        $stmt->close();
+        if ($ids === []) {
+            return [];
+        }
+        // PK order turns random extra_json lookups into sequential InnoDB reads.
+        sort($ids, SORT_NUMERIC);
+
+        $labelSelect = $labelExpr !== null
+            ? ", {$labelExpr} AS group_label"
+            : ', NULL AS group_label';
+        $byKey = [];
+        foreach (array_chunk($ids, 2000) as $chunk) {
+            $in = implode(',', $chunk);
+            $sql = "SELECT {$groupExpr} AS group_key{$labelSelect} FROM clicks cl WHERE cl.id IN ({$in})";
+            $res = $this->db->query($sql);
+            if ($res === false) {
+                return null;
+            }
+            while ($row = $res->fetch_assoc()) {
+                $key = (string) ($row['group_key'] ?? 'N/A');
+                if (!isset($byKey[$key])) {
+                    $byKey[$key] = [
+                        'group_key' => $key,
+                        'group_label' => $row['group_label'] ?? null,
+                        'clicks' => 0,
+                        'lp_clicks' => 0,
+                        'direct_clicks' => 0,
+                        'conversions' => 0,
+                        'manual_cost' => 0.0,
+                        'fb_cost' => 0.0,
+                        'ga_cost' => 0.0,
+                        'revenue' => 0.0,
+                    ];
+                } elseif (($byKey[$key]['group_label'] ?? null) === null && ($row['group_label'] ?? null) !== null) {
+                    $byKey[$key]['group_label'] = $row['group_label'];
+                }
+                $byKey[$key]['clicks']++;
+            }
+        }
+
+        return $byKey;
+    }
+
+    /**
      * Exclusion predicate for lean breakdown queries.
      * Cover index is (exclude_from_stats, ts, …) — without the equality MariaDB full-scans
      * the index (every campaign in range). Dimension indexes omit the column; only add it
@@ -3115,6 +3541,18 @@ class CampaignStatsV2Service
                 'date', 'hour', 'week', 'day_of_week', 'ip' => ClicksIndexHints::CAMPAIGN_TS,
                 default => ClicksIndexHints::CAMPAIGN_TS,
             };
+            // JSON / time children under a tracker parent: force the parent ts-composite
+            // so the nest COUNT can filter country/device before extra_json lookups.
+            if ($parentPath !== [] && $index === ClicksIndexHints::CAMPAIGN_TS) {
+                $parentDim = CampaignStatsExpressions::unwrapDimensionKey(
+                    (string) ($parentPath[count($parentPath) - 1]['dimension'] ?? '')
+                );
+                $parentIndex = $this->campaignTsCompositeIndexForDim($parentDim)
+                    ?? $this->campaignDimIndexForDim($parentDim);
+                if ($parentIndex !== null) {
+                    $index = $parentIndex;
+                }
+            }
         }
 
         $force = ClicksIndexHints::forceIndex($this->db, $index);
