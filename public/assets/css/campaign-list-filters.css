@@ -146,7 +146,7 @@
 .campaign-filter-date-icon {
     display: flex;
     flex-shrink: 0;
-    color: #888;
+    color: var(--text-muted, #64748b);
 }
 
 .campaign-filter-date-field input[type="date"] {
@@ -382,7 +382,7 @@
 
     .campaign-filter-to {
         display: inline;
-        color: #999;
+        color: var(--text-muted, #64748b);
         font-size: 13px;
     }
 

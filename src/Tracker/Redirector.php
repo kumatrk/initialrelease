@@ -39,7 +39,7 @@ class Redirector
         }
 
         // 2. Generate unique click ID
-        $clickId = $this->generateClickId();
+        $clickId = \SimpleKuma\Tracking\ClickId::generate();
 
         // 3. Capture request data
         $clickData = $this->captureClickData($campaign, $clickId);
@@ -47,11 +47,12 @@ class Redirector
         // 4. Resolve destination URL
         $destinationUrl = $this->resolveDestination($campaign);
 
-        // 5. Apply param pass-through
-        $destinationUrl = $this->applyPassThrough($destinationUrl, $campaign, $clickData);
-
-        // 6. Store click in database (async if possible)
+        // 5. Store click in database (retry unique click_id, then stamp the stored id)
         $this->storeClick($clickData);
+        $clickId = (string) $clickData['click_id'];
+
+        // 6. Apply param pass-through with the stored click_id
+        $destinationUrl = $this->applyPassThrough($destinationUrl, $campaign, $clickData);
 
         // 7. Apply cloaking and redirect
         $this->performRedirect($destinationUrl, $campaign['referrer_mode'] ?? $campaign['cloaking_mode'] ?? 'none');
@@ -86,17 +87,7 @@ class Redirector
      */
     private function generateClickId(): string
     {
-        return sprintf(
-            '%04x%04x-%04x-%04x-%04x-%04x%04x%04x',
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0x0fff) | 0x4000,
-            mt_rand(0, 0x3fff) | 0x8000,
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0xffff)
-        );
+        return \SimpleKuma\Tracking\ClickId::generate();
     }
 
     /**
@@ -271,7 +262,40 @@ class Redirector
             $clickData['extra_json']
         );
 
-        $stmt->execute();
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            try {
+                if ($stmt->execute()) {
+                    return;
+                }
+                $errno = (int) $stmt->errno;
+                $message = (string) $stmt->error;
+            } catch (\mysqli_sql_exception $e) {
+                $errno = (int) $e->getCode();
+                $message = $e->getMessage();
+            }
+            if (
+                $attempt < 5
+                && \SimpleKuma\Tracking\ClickId::isDuplicateKeyError($errno ?? 0, $message ?? '')
+            ) {
+                $clickData['click_id'] = \SimpleKuma\Tracking\ClickId::generate();
+                $stmt->bind_param(
+                    'issssssdss',
+                    $clickData['campaign_id'],
+                    $clickData['click_id'],
+                    $clickData['ts'],
+                    $clickData['ts_hour'],
+                    $clickData['ip'],
+                    $clickData['ua'],
+                    $clickData['referrer'],
+                    $clickData['cost'],
+                    $clickData['cost_currency'],
+                    $clickData['extra_json']
+                );
+                continue;
+            }
+            error_log('Tracker\\Redirector storeClick failed: ' . ($message ?? 'unknown'));
+            return;
+        }
     }
 
     /**

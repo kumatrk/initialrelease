@@ -630,33 +630,33 @@ document.addEventListener('keydown', function(e) {
 <!-- Stats Cards -->
 <div class="dashboard-stats-grid is-loading" id="dashboard-stats-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 32px;">
     <div class="card" style="padding: 16px;">
-        <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Views</div>
+        <div style="font-size: 12px; color: var(--text-muted, #64748b); margin-bottom: 4px;">Views</div>
         <div class="dash-kpi-value" id="dash-kpi-views" style="font-size: 28px; font-weight: 700; color: var(--accent);">—</div>
-        <div style="font-size: 11px; color: #999; margin-top: 4px;">👁️ Campaign link clicks</div>
+        <div style="font-size: 11px; color: var(--text-muted, #64748b); margin-top: 4px;">👁️ Campaign link clicks</div>
     </div>
     
     <div class="card" style="padding: 16px;">
-        <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Conversions</div>
+        <div style="font-size: 12px; color: var(--text-muted, #64748b); margin-bottom: 4px;">Conversions</div>
         <div class="dash-kpi-value" id="dash-kpi-conversions" style="font-size: 28px; font-weight: 700; color: var(--accent);">—</div>
-        <div class="dash-kpi-sub" id="dash-kpi-cr" style="font-size: 11px; color: #999; margin-top: 4px;">💰 CR: —</div>
+        <div class="dash-kpi-sub" id="dash-kpi-cr" style="font-size: 11px; color: var(--text-muted, #64748b); margin-top: 4px;">💰 CR: —</div>
     </div>
     
     <div class="card" style="padding: 16px;">
-        <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Revenue</div>
+        <div style="font-size: 12px; color: var(--text-muted, #64748b); margin-bottom: 4px;">Revenue</div>
         <div class="dash-kpi-value" id="dash-kpi-revenue" style="font-size: 28px; font-weight: 700; color: #28a745;">—</div>
-        <div class="dash-kpi-sub" id="dash-kpi-epc" style="font-size: 11px; color: #999; margin-top: 4px;">📈 EPC: —</div>
+        <div class="dash-kpi-sub" id="dash-kpi-epc" style="font-size: 11px; color: var(--text-muted, #64748b); margin-top: 4px;">📈 EPC: —</div>
     </div>
     
     <div class="card" style="padding: 16px;">
-        <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Cost</div>
+        <div style="font-size: 12px; color: var(--text-muted, #64748b); margin-bottom: 4px;">Cost</div>
         <div class="dash-kpi-value" id="dash-kpi-cost" style="font-size: 28px; font-weight: 700; color: #d32f2f;">—</div>
-        <div style="font-size: 11px; color: #999; margin-top: 4px;">💸 Spend</div>
+        <div style="font-size: 11px; color: var(--text-muted, #64748b); margin-top: 4px;">💸 Spend</div>
     </div>
     
     <div class="card" style="padding: 16px;">
-        <div style="font-size: 12px; color: #666; margin-bottom: 4px;">Profit</div>
+        <div style="font-size: 12px; color: var(--text-muted, #64748b); margin-bottom: 4px;">Profit</div>
         <div class="dash-kpi-value" id="dash-kpi-profit" style="font-size: 28px; font-weight: 700; color: #28a745;">—</div>
-        <div class="dash-kpi-sub" id="dash-kpi-roi" style="font-size: 11px; color: #999; margin-top: 4px;">🎯 ROI: —</div>
+        <div class="dash-kpi-sub" id="dash-kpi-roi" style="font-size: 11px; color: var(--text-muted, #64748b); margin-top: 4px;">🎯 ROI: —</div>
     </div>
 </div>
 

@@ -24,7 +24,7 @@
     const PREFS_KEY = 'stats_v2_prefs';
     const SAVED_VIEWS_KEY = 'stats_v2_saved_views_v1';
     const defaultColumns = ['visitors', 'lp_clicks', 'ctr', 'conversions', 'optins', 'cr', 'cost', 'revenue', 'profit', 'roi', 'bot_pct'];
-    const ALL_METRIC_COLS = ['visitors', 'lp_only', 'lp_clicks', 'ctr', 'cpc', 'cpm', 'ecpm', 'epc', 'conversions', 'optins', 'cr', 'cost', 'revenue', 'profit', 'roi', 'bot_pct', 'bot_clicks', 'meta_impressions', 'meta_reach', 'meta_clicks', 'meta_ctr', 'meta_cpc', 'meta_cpm', 'meta_spend'];
+    const ALL_METRIC_COLS = ['visitors', 'lp_only', 'lp_clicks', 'ctr', 'cpc', 'cpv', 'cpm', 'ecpm', 'epc', 'conversions', 'optins', 'cr', 'cost', 'revenue', 'profit', 'roi', 'bot_pct', 'bot_clicks', 'meta_impressions', 'meta_reach', 'meta_clicks', 'meta_ctr', 'meta_cpc', 'meta_cpm', 'meta_spend'];
     const META_COLS = ['meta_impressions', 'meta_reach', 'meta_clicks', 'meta_ctr', 'meta_cpc', 'meta_cpm', 'meta_spend'];
     const COL_LABELS = {
         visitors: 'Visitors',
@@ -32,6 +32,7 @@
         lp_clicks: 'Clicks',
         ctr: 'CTR',
         cpc: 'CPC',
+        cpv: 'CPV',
         cpm: 'CPM',
         ecpm: 'eCPM',
         epc: 'EPC',
@@ -1315,11 +1316,13 @@
 
     function rateTds(visitors, actionClicks, lpOnly, cost, revenue) {
         const cpc = actionClicks > 0 ? cost / actionClicks : 0;
+        const cpv = visitors > 0 ? cost / visitors : 0;
         const epc = actionClicks > 0 ? revenue / actionClicks : 0;
         const cpm = visitors > 0 ? (cost / visitors) * 1000 : 0;
         const ecpm = visitors > 0 ? (revenue / visitors) * 1000 : 0;
         return `<td class="num" data-col="lp_only">${Number(lpOnly || 0).toLocaleString()}</td>
             <td class="num" data-col="cpc">${fmtRate(cpc)}</td>
+            <td class="num" data-col="cpv">${fmtRate(cpv)}</td>
             <td class="num" data-col="cpm">${fmtRate(cpm)}</td>
             <td class="num" data-col="ecpm">${fmtRate(ecpm)}</td>
             <td class="num" data-col="epc">${fmtRate(epc)}</td>`;
@@ -1336,6 +1339,7 @@
             case 'lp_clicks': return actionClicks;
             case 'ctr': return row.ctr != null ? row.ctr : rowCtr(row);
             case 'cpc': return actionClicks > 0 ? cost / actionClicks : 0;
+            case 'cpv': return visitors > 0 ? cost / visitors : 0;
             case 'cpm': return visitors > 0 ? (cost / visitors) * 1000 : 0;
             case 'ecpm': return visitors > 0 ? (revenue / visitors) * 1000 : 0;
             case 'epc': return actionClicks > 0 ? revenue / actionClicks : 0;

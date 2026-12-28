@@ -2,8 +2,8 @@
     'use strict';
 
     var BASE = ['campaign', 'traffic_source', 'views', 'lp_clicks', 'direct', 'conversions', 'cost', 'revenue', 'profit', 'roi', 'epc', 'ctr', 'cr', 'actions'];
-    var EXTRA = ['clicks', 'cpc', 'cpm', 'ecpm'];
-    var METRICS = ['views', 'lp_clicks', 'direct', 'clicks', 'conversions', 'cost', 'revenue', 'profit', 'roi', 'epc', 'cpc', 'cpm', 'ecpm', 'ctr', 'cr'];
+    var EXTRA = ['clicks', 'cpc', 'cpv', 'cpm', 'ecpm'];
+    var METRICS = ['views', 'lp_clicks', 'direct', 'clicks', 'conversions', 'cost', 'revenue', 'profit', 'roi', 'epc', 'cpc', 'cpv', 'cpm', 'ecpm', 'ctr', 'cr'];
     var LABELS = {
         views: 'Views',
         lp_clicks: 'Clicks',
@@ -16,6 +16,7 @@
         roi: 'ROI',
         epc: 'EPC',
         cpc: 'CPC',
+        cpv: 'CPV',
         cpm: 'CPM',
         ecpm: 'eCPM',
         ctr: 'CTR',
@@ -84,6 +85,7 @@
         var clicks = lp + direct;
         if (col === 'clicks') return clicks.toLocaleString();
         if (col === 'cpc') return fmtRate(clicks > 0 ? cost / clicks : 0);
+        if (col === 'cpv') return fmtRate(views > 0 ? cost / views : 0);
         if (col === 'cpm') return fmtRate(views > 0 ? (cost / views) * 1000 : 0);
         if (col === 'ecpm') return fmtRate(views > 0 ? (revenue / views) * 1000 : 0);
         return '—';

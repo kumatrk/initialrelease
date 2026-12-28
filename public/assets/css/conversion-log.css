@@ -254,7 +254,7 @@
 }
 
 .conversion-log-table.visitor-log-table .visitor-empty {
-    color: #999;
+    color: var(--text-muted, #64748b);
     font-weight: 500;
 }
 

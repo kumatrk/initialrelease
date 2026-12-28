@@ -20,6 +20,17 @@ final class CampaignStatsDimensionRegistry
     /** @var list<string> Params that are not useful breakdown dimensions */
     private const EXCLUDED_PARAMS = ['fbclid', 'gclid', 'wbraid', 'gbraid', 'msclkid', 'cost', 'tf'];
 
+    /**
+     * Keys reserved for Combine / core reporting. A traffic-source token with the
+     * same param (Galaksion / Adcash / Adsterra "Campaign ID" uses `campaign`)
+     * must be namespaced or Breakdown groups by the Kuma campaign instead.
+     *
+     * @var array<string, true>
+     */
+    private const RESERVED_DIM_KEYS = [
+        'campaign' => true,
+    ];
+
     /** @var array<string, array{key: string, label: string, group: string}> */
     private const CORE = [
         'offer' => ['key' => 'offer', 'label' => 'Offer', 'group' => 'core'],
@@ -178,6 +189,7 @@ final class CampaignStatsDimensionRegistry
         if (
             isset(self::CORE[$param])
             || isset(self::TRACKER[$param])
+            || isset(self::RESERVED_DIM_KEYS[$param])
             || isset(CampaignStatsExpressions::BUILTIN_COLUMN_MAP[$param])
         ) {
             return $prefix . $param;
@@ -235,7 +247,7 @@ final class CampaignStatsDimensionRegistry
             $keys[] = $dim['key'];
         }
 
-        return $keys;
+        return self::withCampaignTokenAlias($keys);
     }
 
     /**
@@ -253,6 +265,27 @@ final class CampaignStatsDimensionRegistry
         $keys = [];
         foreach (self::availableForCampaign($campaign, $trafficSourceEntity, $db, $dateFrom, $dateTo, $timezone) as $dim) {
             $keys[] = $dim['key'];
+        }
+
+        return self::withCampaignTokenAlias($keys);
+    }
+
+    /**
+     * Saved views from before the Combine Campaign dim may still store key `campaign`
+     * for a traffic-source Campaign ID token. Keep that alias valid on single-campaign reports.
+     *
+     * @param list<string> $keys
+     * @return list<string>
+     */
+    private static function withCampaignTokenAlias(array $keys): array
+    {
+        if (in_array('campaign', $keys, true)) {
+            return $keys;
+        }
+        if (in_array(CampaignStatsExpressions::TS_TOKEN_PREFIX . 'campaign', $keys, true)
+            || in_array(CampaignStatsExpressions::CUSTOM_TOKEN_PREFIX . 'campaign', $keys, true)
+        ) {
+            $keys[] = 'campaign';
         }
 
         return $keys;

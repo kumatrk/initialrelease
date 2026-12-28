@@ -70,6 +70,8 @@
     --btn-radius: 8px;
     --btn-padding-y: 8px;
     --btn-padding-x: 16px;
+    --badge-warning-text: #856404;
+    --color-warning-bg: #fff8e1;
 
     --logo-max-width: 120px;
     --logo-max-height: 40px;

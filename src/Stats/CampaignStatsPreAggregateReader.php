@@ -113,8 +113,10 @@ final class CampaignStatsPreAggregateReader
             return $this->dailySummaryTableExists();
         }
         if ($groupBy === 'campaign') {
-            // Multi-campaign L0 only — group by summary campaign_id.
-            return $parentPath === [] && $this->dailySummaryTableExists();
+            // Combine uses this as the Kuma campaign dim. A single campaign uses
+            // the same key for a traffic-source "Campaign ID" token (param campaign).
+            return $parentPath === []
+                && ($this->dailySummaryTableExists() || $this->tokenDailyTableExists());
         }
         if ($groupBy === 'date' || $groupBy === 'week' || $groupBy === 'day_of_week') {
             // UTC summary_date / week / weekday — only safe with no parent and UTC-aligned callers.
@@ -261,6 +263,11 @@ final class CampaignStatsPreAggregateReader
                 $parentPath,
                 $filters
             );
+        }
+
+        // Single-campaign "campaign" is the ad-network Campaign ID token, not Kuma campaign_id.
+        if ($groupBy === 'campaign' && count($ids) === 1) {
+            return $this->queryTokenDailyBreakdown($ids[0], $groupBy, $dateFrom, $dateTo, $filters);
         }
 
         if (in_array($groupBy, ['date', 'week', 'day_of_week', 'offer', 'landing', 'campaign'], true)) {

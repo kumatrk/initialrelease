@@ -319,33 +319,38 @@ final class ClickRecorder
             return ['ok' => false, 'message' => 'Click insert failed: ' . $e->getMessage()];
         }
 
-        $updater = new DailySummaryUpdater($this->db);
-        $updater->upsertClick(
-            $campaignId,
-            $trafficSourceId,
-            $offerId,
-            $landingPageId,
-            $lpClick,
-            $costValue !== null ? (float) $costValue : null,
-            $extraData,
-            $ua,
-            $ip
-        );
-        $updater->upsertTokenAggregatesForClick(
-            $campaignId,
-            $trafficSourceId,
-            gmdate('Y-m-d'),
-            $extraData,
-            $lpClick,
-            $costValue !== null ? (float) $costValue : null,
-            0,
-            0.0,
-            $ua,
-            $ip,
-            false,
-            0,
-            (int) gmdate('G')
-        );
+        try {
+            $updater = new DailySummaryUpdater($this->db);
+            $updater->upsertClick(
+                $campaignId,
+                $trafficSourceId,
+                $offerId,
+                $landingPageId,
+                $lpClick,
+                $costValue !== null ? (float) $costValue : null,
+                $extraData,
+                $ua,
+                $ip
+            );
+            $updater->upsertTokenAggregatesForClick(
+                $campaignId,
+                $trafficSourceId,
+                gmdate('Y-m-d'),
+                $extraData,
+                $lpClick,
+                $costValue !== null ? (float) $costValue : null,
+                0,
+                0.0,
+                $ua,
+                $ip,
+                false,
+                0,
+                (int) gmdate('G')
+            );
+        } catch (\Throwable $e) {
+            // Click row is already stored. Edge ingest must not 500 after that.
+            error_log('ClickRecorder summary/token update after click insert: ' . $e->getMessage());
+        }
 
         try {
             $sender = new MetaCapiPageViewSender($this->db);

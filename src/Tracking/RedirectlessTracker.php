@@ -86,7 +86,7 @@ class RedirectlessTracker
         $this->debugLog("RedirectlessTracker: campaign_id=$campaignId, slug_id=" . ($slugId ?? 'NULL') . ", detected_traffic_source_id=" . ($detectedTrafficSourceId ?? 'NULL') . ", Tf_param=" . ($trackingParams['Tf'] ?? 'not set') . ", campaign_default_ts_id=" . ($campaign['traffic_source_id'] ?? 'NULL'));
 
         // Generate unique click ID
-        $clickId = $this->generateClickId();
+        $clickId = ClickId::generate();
 
         // Capture cost
         $cost = $this->captureCost($campaign, $trackingParams, $detectedTrafficSourceId);
@@ -277,17 +277,7 @@ class RedirectlessTracker
      */
     private function generateClickId(): string
     {
-        return sprintf(
-            '%04x%04x-%04x-%04x-%04x-%04x%04x%04x',
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0x0fff) | 0x4000,
-            mt_rand(0, 0x3fff) | 0x8000,
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0xffff),
-            mt_rand(0, 0xffff)
-        );
+        return ClickId::generate();
     }
 
     /**
@@ -412,7 +402,7 @@ class RedirectlessTracker
     /**
      * @return array{classification: string, exclude_from_stats: bool, connection_type: ?string}
      */
-    private function storeClick(int $campaignId, string $clickId, array $params, ?array $cost, array $campaign, int $landingPageId, ?int $trafficSourceId = null, ?int $slugId = null): array
+    private function storeClick(int $campaignId, string &$clickId, array $params, ?array $cost, array $campaign, int $landingPageId, ?int $trafficSourceId = null, ?int $slugId = null): array
     {
         // Get real IP address
         $ip = $_SERVER['REMOTE_ADDR'] ?? null;
@@ -643,10 +633,37 @@ class RedirectlessTracker
             $bindValues[] = $excludeFromStats;
         }
         $bindValues[] = $lpClick;
+        $clickIdBindIndex = $trafficSourceColumnExists ? 5 : 4;
         $stmt->bind_param($paramTypes, ...$bindValues);
 
         try {
-            $result = $stmt->execute();
+            $result = false;
+            for ($attempt = 1; $attempt <= 5; $attempt++) {
+                $errno = 0;
+                $insertErrorMessage = '';
+                try {
+                    $result = $stmt->execute();
+                    if ($result) {
+                        break;
+                    }
+                    $errno = (int) $stmt->errno;
+                    $insertErrorMessage = (string) $stmt->error;
+                } catch (\mysqli_sql_exception $insertError) {
+                    $errno = (int) $insertError->getCode();
+                    $insertErrorMessage = $insertError->getMessage();
+                    $result = false;
+                }
+                if (
+                    $attempt < 5
+                    && ClickId::isDuplicateKeyError($errno, $insertErrorMessage)
+                ) {
+                    $clickId = ClickId::generate();
+                    $bindValues[$clickIdBindIndex] = $clickId;
+                    $stmt->bind_param($paramTypes, ...$bindValues);
+                    continue;
+                }
+                break;
+            }
             
             if (!$result) {
                 error_log("RedirectlessTracker::storeClick ERROR: " . $stmt->error);

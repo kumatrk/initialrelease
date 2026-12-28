@@ -80,7 +80,7 @@ foreach ($groupedCampaigns as $groupName => $campaigns) {
 ?>
 
         <?php if ($campaignStatsTotal === 0): ?>
-            <div style="text-align: center; padding: 40px; color: #999;">
+            <div style="text-align: center; padding: 40px; color: var(--text-muted, #64748b);">
                 <div style="font-size: 48px; margin-bottom: 16px;">📭</div>
                 <p>No campaigns yet. Create your first campaign to start tracking!</p>
             </div>
@@ -139,7 +139,7 @@ foreach ($groupedCampaigns as $groupName => $campaigns) {
                                 <td style="color: var(--accent); padding: 12px;">
                                     <span id="toggle-<?= md5($groupName) ?>">▶</span>
                                     📁 <?= htmlspecialchars($groupName) ?>
-                                    <span style="color: #999; font-weight: normal; margin-left: 8px;">(<?= count($campaigns) ?> campaigns)</span>
+                                    <span style="color: var(--text-muted, #64748b); font-weight: normal; margin-left: 8px;">(<?= count($campaigns) ?> campaigns)</span>
                                 </td>
                                 <td></td>
                                 <td><?= number_format($groupTotal['views']) ?></td>
@@ -275,7 +275,7 @@ foreach ($groupedCampaigns as $groupName => $campaigns) {
                                     $tsCr = $tsViews > 0 ? ((int)$tsStat['conversions'] / $tsViews) * 100 : 0;
                                     ?>
                                     <tr id="group-<?= $groupId ?>-row-<?= $row['id'] ?>-ts-<?= $tsStat['traffic_source_id'] ?>" class="group-campaign-row group-<?= $groupId ?> traffic-source-row campaign-<?= $row['id'] ?>" style="background: #f5f5f5; display: none;"<?= kumaDashMetricAttrs($tsViews, $tsLpClicks, $tsDirectClicks, $tsCost, $tsRevenue) ?>>
-                                        <td style="padding-left: 80px; color: #999; font-size: 12px;">
+                                        <td style="padding-left: 80px; color: var(--text-muted, #64748b); font-size: 12px;">
                                             <span style="opacity: 0.5;">└─</span>
                                         </td>
                                         <td style="padding-left: 20px; color: #666; font-size: 13px;">
@@ -394,7 +394,7 @@ foreach ($groupedCampaigns as $groupName => $campaigns) {
                                 $tsCr = $tsViews > 0 ? ((int)$tsStat['conversions'] / $tsViews) * 100 : 0;
                                 ?>
                                 <tr class="traffic-source-row campaign-<?= $row['id'] ?>" style="background: #f5f5f5; display: none;"<?= kumaDashMetricAttrs($tsViews, $tsLpClicks, $tsDirectClicks, $tsCost, $tsRevenue) ?>>
-                                    <td style="padding-left: 40px; color: #999; font-size: 12px;">
+                                    <td style="padding-left: 40px; color: var(--text-muted, #64748b); font-size: 12px;">
                                         <span style="opacity: 0.5;">└─</span>
                                     </td>
                                     <td style="padding-left: 20px; color: #666; font-size: 13px;">

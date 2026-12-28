@@ -114,7 +114,7 @@ class TrafficSourceCostStatus
         return match (self::getTier($ts)) {
             self::TIER_LIVE_API => 'background:#e8f5e9;color:#2e7d32;border:1px solid #a5d6a7;',
             self::TIER_MANUAL_URL => 'background:#e8f5e9;color:#2e7d32;border:1px solid #a5d6a7;',
-            self::TIER_VARIABLES_ONLY => 'background:#fff8e1;color:#f57f17;border:1px solid #ffe082;',
+            self::TIER_VARIABLES_ONLY => 'background:var(--color-warning-bg, #fff8e1);color:var(--badge-warning-text, #856404);border:1px solid color-mix(in srgb, var(--badge-warning-text, #856404) 40%, transparent);',
             default => 'background:#e3f2fd;color:#1565c0;border:1px solid #90caf9;',
         };
     }

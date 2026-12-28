@@ -27,7 +27,7 @@
     font-weight: 700;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-    color: #c9a227;
+    color: var(--badge-warning-text, #856404);
 }
 
 .honeycomb-hero__title {
@@ -503,8 +503,8 @@
 }
 
 .honeycomb-pill--disabled {
-    background: #fff8e1;
-    color: #f57f17;
+    background: var(--color-warning-bg, #fff8e1);
+    color: var(--badge-warning-text, #856404);
 }
 
 .honeycomb-cron {

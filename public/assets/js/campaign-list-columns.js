@@ -3,7 +3,7 @@
 
     var FIXED = ['select', 'id', 'name', 'source', 'flow', 'status', 'actions'];
     var BASE_METRICS = ['views', 'clicks', 'conversions', 'cost', 'revenue', 'profit', 'roi'];
-    var EXTRA = ['lp_clicks', 'direct', 'epc', 'ctr', 'cr', 'cpc', 'cpm', 'ecpm'];
+    var EXTRA = ['lp_clicks', 'direct', 'epc', 'ctr', 'cr', 'cpc', 'cpv', 'cpm', 'ecpm'];
     var METRICS = BASE_METRICS.concat(EXTRA);
     var LABELS = {
         views: 'Views',
@@ -17,6 +17,7 @@
         roi: 'ROI',
         epc: 'EPC',
         cpc: 'CPC',
+        cpv: 'CPV',
         cpm: 'CPM',
         ecpm: 'eCPM',
         ctr: 'CTR',
@@ -126,6 +127,7 @@
         }
         if (col === 'epc') return fmtMoney(views > 0 ? revenue / views : 0);
         if (col === 'cpc') return fmtMoney(clicks > 0 ? cost / clicks : 0);
+        if (col === 'cpv') return fmtMoney(views > 0 ? cost / views : 0);
         if (col === 'cpm') return fmtMoney(views > 0 ? (cost / views) * 1000 : 0);
         if (col === 'ecpm') return fmtMoney(views > 0 ? (revenue / views) * 1000 : 0);
         if (col === 'ctr') return fmtPct(views > 0 ? (lp / views) * 100 : 0);

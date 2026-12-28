@@ -260,9 +260,9 @@ final class HoneycombCampaignFields
             'UTF-8'
         );
         $url = htmlspecialchars($link['options_url'], ENT_QUOTES, 'UTF-8');
-        $bg = $link['configured'] ? '#fff8e1' : '#f5f5f5';
-        $fg = $link['configured'] ? '#f57f17' : '#666';
-        $border = $link['configured'] ? '#ffe082' : '#ddd';
+        $bg = $link['configured'] ? 'var(--color-warning-bg, #fff8e1)' : 'var(--surface-raised, #f5f5f5)';
+        $fg = $link['configured'] ? 'var(--badge-warning-text, #856404)' : 'var(--text-muted, #64748b)';
+        $border = $link['configured'] ? 'color-mix(in srgb, var(--badge-warning-text, #856404) 40%, transparent)' : 'var(--border-color, #ddd)';
 
         return '<a href="' . $url . '" title="' . $title . '" style="display:inline-block;margin-left:6px;padding:2px 8px;'
             . 'border-radius:4px;font-size:11px;font-weight:600;background:' . $bg . ';color:' . $fg . ';'

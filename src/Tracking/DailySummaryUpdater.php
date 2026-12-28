@@ -15,8 +15,6 @@ use SimpleKuma\Stats\StatsExclusionFlag;
  */
 class DailySummaryUpdater
 {
-    private const TOKEN_SKIP_PARAMS = ['click_id', 'user_id', 'transaction_id', 'timestamp', 'ip_address', 'txid', 'event_id'];
-
     /** @var \mysqli */
     private $db;
 
@@ -28,6 +26,9 @@ class DailySummaryUpdater
     private ?bool $tokenSummaryTableExists = null;
 
     private ?bool $tokenHourlyTableExists = null;
+
+    /** @var list<string>|null */
+    private ?array $externalIdParamsCache = null;
 
     public function __construct(\mysqli $db)
     {
@@ -118,15 +119,16 @@ class DailySummaryUpdater
      * Extract (param, value) token pairs from extra_data array (traffic_source_tokens + custom_tokens).
      * Accepts array to avoid re-parsing JSON on redirect path.
      */
-    private function extractTokensFromExtraData(array $extraData): array
+    private function extractTokensFromExtraData(array $extraData, ?int $trafficSourceId = null): array
     {
         $pairs = [];
+        $externalIds = $this->externalIdParamsForSkip($trafficSourceId);
         foreach (['traffic_source_tokens', 'custom_tokens'] as $key) {
             if (empty($extraData[$key]) || !is_array($extraData[$key])) {
                 continue;
             }
             foreach ($extraData[$key] as $param => $val) {
-                if (in_array($param, self::TOKEN_SKIP_PARAMS, true)) {
+                if (TokenAggregateSkip::shouldSkip((string) $param, $externalIds)) {
                     continue;
                 }
                 if (is_scalar($val)) {
@@ -141,6 +143,69 @@ class DailySummaryUpdater
             }
         }
         return $pairs;
+    }
+
+    /**
+     * External ID parameter names from traffic sources. Unique per click, kept on
+     * extra_json, skipped in token aggregate tables.
+     *
+     * @return list<string>
+     */
+    private function externalIdParamsForSkip(?int $trafficSourceId): array
+    {
+        if ($this->externalIdParamsCache === null) {
+            $this->externalIdParamsCache = [];
+            try {
+                $result = $this->db->query('SELECT tokens_json FROM traffic_sources');
+                if ($result) {
+                    while ($row = $result->fetch_assoc()) {
+                        foreach (TokenAggregateSkip::externalIdParamsFromTokens($row['tokens_json'] ?? null) as $param) {
+                            $this->externalIdParamsCache[] = $param;
+                        }
+                    }
+                    $result->free();
+                }
+            } catch (\Throwable $e) {
+                error_log('DailySummaryUpdater::externalIdParamsForSkip: ' . $e->getMessage());
+            }
+            $this->externalIdParamsCache = array_values(array_unique($this->externalIdParamsCache));
+        }
+
+        return $this->externalIdParamsCache;
+    }
+
+    /**
+     * Retry InnoDB deadlock (1213) / lock wait timeout (1205). Never throws to the click path.
+     */
+    private function executeWithDeadlockRetry(\mysqli_stmt $stmt, string $context, int $maxAttempts = 4): bool
+    {
+        $maxAttempts = max(1, $maxAttempts);
+        for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+            $errno = 0;
+            $error = '';
+            try {
+                if ($stmt->execute()) {
+                    return true;
+                }
+                $errno = (int) $stmt->errno;
+                $error = (string) $stmt->error;
+            } catch (\mysqli_sql_exception $e) {
+                $errno = (int) $e->getCode();
+                $error = $e->getMessage();
+            }
+
+            $retryable = $errno === 1213
+                || $errno === 1205
+                || stripos($error, 'Deadlock') !== false
+                || stripos($error, 'Lock wait timeout') !== false;
+            if (!$retryable || $attempt === $maxAttempts) {
+                error_log("DailySummaryUpdater::{$context} execute failed: {$error}");
+                return false;
+            }
+            usleep(random_int(8000, 35000) * $attempt);
+        }
+
+        return false;
     }
 
     /**
@@ -214,7 +279,7 @@ class DailySummaryUpdater
             && $this->shouldSkipStatsAggregate($trafficSourceId, $extraDataAsArray, $ua, $ip)) {
             return;
         }
-        $tokens = $this->extractTokensFromExtraData($extraDataAsArray);
+        $tokens = $this->extractTokensFromExtraData($extraDataAsArray, $trafficSourceId);
         if (empty($tokens)) {
             return;
         }
@@ -388,7 +453,7 @@ class DailySummaryUpdater
                     );
                 }
             }
-            $stmt->execute();
+            $this->executeWithDeadlockRetry($stmt, 'applyNegativeTokenDeltas');
             $stmt->close();
         }
     }
@@ -566,9 +631,7 @@ class DailySummaryUpdater
             return;
         }
         $stmt->bind_param($types, ...$params);
-        if (!$stmt->execute()) {
-            error_log("DailySummaryUpdater::insertTokenAggregateRows execute failed ({$table}): " . $stmt->error);
-        }
+        $this->executeWithDeadlockRetry($stmt, "insertTokenAggregateRows({$table})");
         $stmt->close();
     }
 
@@ -693,7 +756,7 @@ class DailySummaryUpdater
             );
         }
 
-        if (!$stmt->execute()) {
+        if (!$this->executeWithDeadlockRetry($stmt, 'upsertClick')) {
             // Race: another request inserted the same nullable dimensional row — retry update
             if (!$this->incrementSummaryClickRow(
                 $campaignId,
@@ -791,7 +854,7 @@ class DailySummaryUpdater
                 $summaryDate
             );
         }
-        $ok = $stmt->execute();
+        $ok = $this->executeWithDeadlockRetry($stmt, 'incrementSummaryClickRow');
         $affected = $ok ? $stmt->affected_rows : 0;
         $stmt->close();
 
@@ -824,7 +887,7 @@ class DailySummaryUpdater
             ");
             if ($updLp) {
                 $updLp->bind_param('iiis', $row['campaign_id'], $row['traffic_source_id'], $row['landing_page_id'], $row['summary_date']);
-                $updLp->execute();
+                $this->executeWithDeadlockRetry($updLp, 'upsertLpClickUpdate');
                 $updLp->close();
             }
         }
@@ -850,7 +913,10 @@ class DailySummaryUpdater
         if (self::isBotClick($extraData, $ua)) {
             return;
         }
-        $tokens = $this->extractTokensFromExtraData($extraData);
+        $trafficSourceId = isset($row['traffic_source_id']) && $row['traffic_source_id'] !== null
+            ? (int) $row['traffic_source_id']
+            : null;
+        $tokens = $this->extractTokensFromExtraData($extraData, $trafficSourceId);
         if ($tokens === []) {
             return;
         }
@@ -1656,7 +1722,7 @@ class DailySummaryUpdater
         float $cost,
         ?int $summaryHour = null
     ): void {
-        $tokens = $this->extractTokensFromExtraData($extraData);
+        $tokens = $this->extractTokensFromExtraData($extraData, $trafficSourceId);
         if ($tokens === []) {
             return;
         }
@@ -1761,7 +1827,7 @@ class DailySummaryUpdater
                     $stmt->bind_param('idisssi', $lpInc, $cost, $campaignId, $summaryDate, $param, $value, $trafficSourceId);
                 }
             }
-            $stmt->execute();
+            $this->executeWithDeadlockRetry($stmt, 'decrementTokenVisitorsForClick');
             $stmt->close();
         }
     }

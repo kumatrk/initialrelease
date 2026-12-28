@@ -1,6 +1,43 @@
+# Simple Kuma Tracker Version 1.1.5.59
+
+## Changes in 1.1.5.59
+
+### Hotfix: Campaign Stats Last 7 / Last 30 Breakdown and chart timeouts
+- After earlier visitor / Breakdown speed work, Campaign Stats **Last 7** and **Last 30** could still time out on **Hour / Country / Device** (and similar dimension indexes), or on the **chart** in a non-UTC timezone such as `America/Los_Angeles`
+- Cause: lean Breakdown COUNT put `exclude_from_stats = 0` on indexes that omit that column, which forced fat row lookups. Charts also summed `lp_click` / `cost` on `idx_campaign_ts` instead of the stats cover
+- Dimension COUNTs stay index-only, then subtract the excluded slice. Chart visitor COUNT stays on `idx_campaign_ts`; lp/cost come from `idx_clicks_ts_stats_cover`; conversions stay conversions-first
+- Unfiltered KPI Last 7 / Last 30 stay on summary / timezone hybrid even when healthy `bot_clicks > 0`
+- No click-row repair is required. Update Now is enough
+
+### Hotfix: hourly summary rebuild kept `bot_clicks`
+- Cron `update-daily-summaries.php` was applying the Campaign Stats view exclusion (`exclude_from_stats = 0`) before the rebuild scan, so rebuilt days could write `bot_clicks = 0` even when excluded / crawler clicks existed
+- Rebuild now keeps excluded rows in the scan (hidden IPs still apply) so `bot_clicks` matches Visitor Log. `suspected_bot` with `exclude_from_stats = 0` stays in Visitors
+- After Update Now, waiting for the hourly cron is enough; operators can also run `php scripts/update-daily-summaries.php`
+
+### Tracking / ingest on busy installs
+- **Click IDs** are UUID v4 from `random_bytes`. Origin, redirectless, and legacy Redirector retry a unique-key collision and rebind the stored id before `{click_id}` pass-through
+- **Unique-per-click tokens** (`clickid`, `fbclid` / `gclid` / `ttclid` / `msclkid`, `conversions_tracking`, `time`, and the traffic-source External ID) stay on `clicks.extra_json` and are no longer written into token daily/hourly. Optional cleanup (dry-run by default): `php scripts/cleanup-unique-token-aggregates.php` (`--yes` to delete)
+- Token / summary upserts retry MySQL **1213 / 1205**. If a summary write fails after the click row is saved, Edge ingest does not return 500
+
+### Campaign Stats Breakdown / Columns
+- Single-campaign Breakdown **Campaign ID** (token param `campaign`, Galaksion / Adcash / Adsterra) no longer collapses to the Kuma campaign name after the Combine Campaign dimension. Combine still groups by Kuma campaign. Saved views that stored bare `campaign` still work
+- Columns can show **CPV** = cost / visitors on Campaign Stats, Dashboard, and the Campaigns list. **CPC** stays cost / clicks
+
+### Admin UI contrast
+- Light / Clean leftover muted `#999` / `#888`, neon money green, warn badges, Honeycomb kicker / disabled pills, and disabled Offer / LP delete buttons now use readable theme tokens. Dark money green stays bright
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged (**no Deploy Worker** required)
+- Existing 1.1.5.54–1.1.5.58 installs can Update Now immediately
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.58
 
 ## Changes in 1.1.5.58
+
 
 ### Nested Breakdown expand stays inside the parent row
 - Nested Campaign Stats could show the right Visitors on a parent row (for example Browser Language), then expanded child rows (Zone ID / Placement) that added up to the **campaign** totals instead of that parent

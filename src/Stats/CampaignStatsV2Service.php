@@ -2516,7 +2516,22 @@ class CampaignStatsV2Service
         $row = $stmt->get_result()->fetch_assoc() ?: [];
         $stmt->close();
 
-        return (int) ($row['visitors'] ?? 0);
+        $visitors = (int) ($row['visitors'] ?? 0);
+        if ($includedSql === '') {
+            $visitors -= $this->countExcludedLeanClicks(
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $filterSql,
+                $filterTypes,
+                $filterParams,
+                $parentSql,
+                $parentTypes,
+                $parentParams
+            );
+        }
+
+        return max(0, $visitors);
     }
 
     /**
@@ -2805,7 +2820,7 @@ class CampaignStatsV2Service
         $labelExpr = $parts['label_expr'];
         $force = $this->leanBreakdownForceIndex($groupBy, $parentPath);
         // Cover leads with exclude_from_stats — always equality-filter when forcing it.
-        // Other indexes omit that column; only add it when the window has exclusions.
+        // Other indexes omit that column; COUNT stays index-only, then excluded buckets are subtracted.
         $includedSql = $this->leanIncludedExclusionSql($force, $campaignId, $utcFrom, $utcTo);
 
         $dim = CampaignStatsExpressions::unwrapDimensionKey($groupBy);
@@ -2832,7 +2847,7 @@ class CampaignStatsV2Service
 
         [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
         // Do not let clickFilterSql inject exclude_from_stats — leanIncludedExclusionSql
-        // owns that predicate (cover always; other indexes only when exclusions exist).
+        // owns that predicate (cover always; other indexes stay index-only).
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $filterKeys, false);
 
         // Landing L0 on cover: landing_page_id is in idx_clicks_ts_stats_cover — real
@@ -2920,6 +2935,27 @@ class CampaignStatsV2Service
             ];
         }
         $stmt->close();
+        }
+
+        // Dim / campaign_ts COUNTs stay index-only. Subtract the excluded slice
+        // instead of putting exclude_from_stats on an index that omits that column.
+        // JSON PK fetch already skipped exclude_from_stats=1 rows.
+        if (!$usedJsonBatch && !$coverDimMetrics && $includedSql === '' && $byKey !== []) {
+            $this->subtractExcludedLeanBreakdownCounts(
+                $byKey,
+                $campaignId,
+                $groupExpr,
+                $labelExpr,
+                $groupBySql,
+                $utcFrom,
+                $utcTo,
+                $filterSql,
+                $filterTypes,
+                $filterParams,
+                $parentSql,
+                $parentTypes,
+                $parentParams
+            );
         }
 
         if ($skipLabelJoin && $dim === 'offer' && $byKey !== []) {
@@ -3127,6 +3163,20 @@ class CampaignStatsV2Service
         }
         $stmt->close();
 
+        if ($includedSql === '' && $byKey !== []) {
+            $this->subtractExcludedLeanFlatBreakdownCounts(
+                $byKey,
+                $dimensions,
+                $timezoneOffset,
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $filterSql,
+                $filterTypes,
+                $filterParams
+            );
+        }
+
         $convSelect = [];
         $convGroup = [];
         foreach ($dimensions as $i => $dim) {
@@ -3142,7 +3192,7 @@ class CampaignStatsV2Service
             FROM clicks cl' . $force . '
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             ' . $joinSql . '
-            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?' . $includedSql . $filterSql . '
+            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?' . $this->leanJoinExclusionSql() . $filterSql . '
               AND ' . $convWhere . '
             GROUP BY ' . implode(', ', $convGroup);
         $convStmt = $this->db->prepare($convSql);
@@ -3287,15 +3337,21 @@ class CampaignStatsV2Service
         $labelSelect = $labelExpr !== null
             ? ", {$labelExpr} AS group_label"
             : ', NULL AS group_label';
+        $excludeSelect = StatsExclusionFlag::columnExists($this->db, 'clicks')
+            ? ', cl.exclude_from_stats'
+            : ', 0 AS exclude_from_stats';
         $byKey = [];
         foreach (array_chunk($ids, 2000) as $chunk) {
             $in = implode(',', $chunk);
-            $sql = "SELECT {$groupExpr} AS group_key{$labelSelect} FROM clicks cl WHERE cl.id IN ({$in})";
+            $sql = "SELECT {$groupExpr} AS group_key{$labelSelect}{$excludeSelect} FROM clicks cl WHERE cl.id IN ({$in})";
             $res = $this->db->query($sql);
             if ($res === false) {
                 return null;
             }
             while ($row = $res->fetch_assoc()) {
+                if ((int) ($row['exclude_from_stats'] ?? 0) === 1) {
+                    continue;
+                }
                 $key = (string) ($row['group_key'] ?? 'N/A');
                 if (!isset($byKey[$key])) {
                     $byKey[$key] = [
@@ -3321,10 +3377,12 @@ class CampaignStatsV2Service
     }
 
     /**
-     * Exclusion predicate for lean breakdown queries.
-     * Cover index is (exclude_from_stats, ts, …) — without the equality MariaDB full-scans
-     * the index (every campaign in range). Dimension indexes omit the column; only add it
-     * when exclusions exist so those paths stay index-only.
+     * Exclusion predicate for lean COUNT / id scans.
+     * Cover leads with exclude_from_stats — equality is required or MariaDB walks
+     * every campaign in the window. Dimension / campaign_ts indexes omit that
+     * column; putting exclude_from_stats = 0 on them forces fat row lookups
+     * (~12s / 100k) and Breakdown hits max_statement_time. Those paths COUNT
+     * index-only, then subtract the excluded slice.
      */
     private function leanIncludedExclusionSql(
         string $forceIndex,
@@ -3332,15 +3390,305 @@ class CampaignStatsV2Service
         string $utcFrom,
         string $utcTo
     ): string {
+        unset($campaignId, $utcFrom, $utcTo);
         if (!StatsExclusionFlag::columnExists($this->db, 'clicks')) {
             return '';
         }
-        $usingCover = str_contains($forceIndex, 'idx_clicks_ts_stats_cover');
-        if ($usingCover || $this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)) {
+        if (str_contains($forceIndex, 'idx_clicks_ts_stats_cover')) {
             return ' AND cl.exclude_from_stats = 0';
         }
 
         return '';
+    }
+
+    /**
+     * Conversion joins touch far fewer click rows than a campaign COUNT.
+     * Keep exclude_from_stats = 0 here so excluded clicks do not add Conv/Revenue.
+     */
+    private function leanJoinExclusionSql(): string
+    {
+        if (!StatsExclusionFlag::columnExists($this->db, 'clicks')) {
+            return '';
+        }
+
+        return ' AND cl.exclude_from_stats = 0';
+    }
+
+    /**
+     * Excluded click counts by chart bucket. Cover leads with exclude_from_stats.
+     *
+     * @param list<mixed> $bucketBindParams
+     * @return array<string, int>
+     */
+    private function queryExcludedChartBucketCounts(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        string $bucketExpr,
+        string $bucketBindTypes,
+        array $bucketBindParams
+    ): array {
+        if (!StatsExclusionFlag::columnExists($this->db, 'clicks')
+            || !$this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)
+        ) {
+            return [];
+        }
+
+        $force = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER);
+        $sql = "
+            SELECT {$bucketExpr} AS bucket, COUNT(*) AS excluded
+            FROM clicks cl{$force}
+            WHERE cl.exclude_from_stats = 1 AND cl.ts >= ? AND cl.ts <= ? AND cl.campaign_id = ?
+            GROUP BY bucket
+        ";
+        $types = $bucketBindTypes . 'ssi';
+        $params = array_merge($bucketBindParams, [$utcFrom, $utcTo, $campaignId]);
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return [];
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $out = [];
+        while ($row = $result->fetch_assoc()) {
+            $key = (string) ($row['bucket'] ?? '');
+            if ($key === '') {
+                continue;
+            }
+            $out[$key] = (int) ($row['excluded'] ?? 0);
+        }
+        $stmt->close();
+
+        return $out;
+    }
+
+    /**
+     * Per-bucket lp clicks + manual cost. Cover includes those columns; campaign_ts does not.
+     *
+     * @param list<mixed> $bucketBindParams
+     * @return array<string, array{lp: int, cost: float}>
+     */
+    private function queryLeanChartLpCostByBucket(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        string $bucketExpr,
+        string $bucketBindTypes,
+        array $bucketBindParams
+    ): array {
+        $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
+        $cover = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER);
+        if ($cover !== '' && $hasExclusionFlag) {
+            $force = $cover;
+            $where = 'cl.exclude_from_stats = 0 AND cl.ts >= ? AND cl.ts <= ? AND cl.campaign_id = ?';
+            $types = $bucketBindTypes . 'ssi';
+            $params = array_merge($bucketBindParams, [$utcFrom, $utcTo, $campaignId]);
+        } else {
+            $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
+            $where = 'cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?';
+            $types = $bucketBindTypes . 'iss';
+            $params = array_merge($bucketBindParams, [$campaignId, $utcFrom, $utcTo]);
+        }
+        $sql = "
+            SELECT {$bucketExpr} AS bucket,
+                   SUM(CASE WHEN cl.lp_click = 1 THEN 1 ELSE 0 END) AS lp_clicks,
+                   COALESCE(SUM(cl.cost), 0) AS manual_cost
+            FROM clicks cl{$force}
+            WHERE {$where}
+            GROUP BY bucket
+        ";
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return [];
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $out = [];
+        while ($row = $result->fetch_assoc()) {
+            $key = (string) ($row['bucket'] ?? '');
+            if ($key === '') {
+                continue;
+            }
+            $out[$key] = [
+                'lp' => (int) ($row['lp_clicks'] ?? 0),
+                'cost' => (float) ($row['manual_cost'] ?? 0),
+            ];
+        }
+        $stmt->close();
+
+        return $out;
+    }
+
+    /**
+     * @param list<mixed> $filterParams
+     * @param list<mixed> $parentParams
+     */
+    private function countExcludedLeanClicks(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        string $filterSql,
+        string $filterTypes,
+        array $filterParams,
+        string $parentSql,
+        string $parentTypes,
+        array $parentParams
+    ): int {
+        if (!StatsExclusionFlag::columnExists($this->db, 'clicks')
+            || !$this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)
+        ) {
+            return 0;
+        }
+
+        $force = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER);
+        $sql = "
+            SELECT COUNT(*) AS excluded
+            FROM clicks cl{$force}
+            WHERE cl.exclude_from_stats = 1 AND cl.ts >= ? AND cl.ts <= ? AND cl.campaign_id = ?{$filterSql}{$parentSql}
+        ";
+        $types = 'ssi' . $filterTypes . $parentTypes;
+        $params = array_merge([$utcFrom, $utcTo, $campaignId], $filterParams, $parentParams);
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return 0;
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc() ?: [];
+        $stmt->close();
+
+        return (int) ($row['excluded'] ?? 0);
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $byKey
+     * @param list<mixed> $filterParams
+     * @param list<mixed> $parentParams
+     */
+    private function subtractExcludedLeanBreakdownCounts(
+        array &$byKey,
+        int $campaignId,
+        string $groupExpr,
+        ?string $labelExpr,
+        string $groupBySql,
+        string $utcFrom,
+        string $utcTo,
+        string $filterSql,
+        string $filterTypes,
+        array $filterParams,
+        string $parentSql,
+        string $parentTypes,
+        array $parentParams
+    ): void {
+        if (!StatsExclusionFlag::columnExists($this->db, 'clicks')
+            || !$this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)
+        ) {
+            return;
+        }
+
+        $force = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER);
+        $selectLabel = $labelExpr !== null
+            ? ", {$labelExpr} AS group_label"
+            : ', NULL AS group_label';
+        $sql = "
+            SELECT {$groupExpr} AS group_key
+                   {$selectLabel},
+                   COUNT(*) AS clicks
+            FROM clicks cl{$force}
+            WHERE cl.exclude_from_stats = 1 AND cl.ts >= ? AND cl.ts <= ? AND cl.campaign_id = ?{$filterSql}
+            {$parentSql}
+            GROUP BY {$groupBySql}
+        ";
+        $types = 'ssi' . $filterTypes . $parentTypes;
+        $params = array_merge([$utcFrom, $utcTo, $campaignId], $filterParams, $parentParams);
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return;
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        while ($row = $result->fetch_assoc()) {
+            $key = (string) ($row['group_key'] ?? 'N/A');
+            if (!isset($byKey[$key])) {
+                continue;
+            }
+            $byKey[$key]['clicks'] = max(0, (int) $byKey[$key]['clicks'] - (int) ($row['clicks'] ?? 0));
+            if ((int) $byKey[$key]['clicks'] === 0) {
+                unset($byKey[$key]);
+            }
+        }
+        $stmt->close();
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $byKey
+     * @param list<string> $dimensions
+     * @param list<mixed> $filterParams
+     */
+    private function subtractExcludedLeanFlatBreakdownCounts(
+        array &$byKey,
+        array $dimensions,
+        string $timezoneOffset,
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        string $filterSql,
+        string $filterTypes,
+        array $filterParams
+    ): void {
+        if (!StatsExclusionFlag::columnExists($this->db, 'clicks')
+            || !$this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)
+        ) {
+            return;
+        }
+
+        $selectParts = [];
+        $groupParts = [];
+        foreach ($dimensions as $i => $dim) {
+            $parts = CampaignStatsExpressions::groupKeyParts($dim, $timezoneOffset);
+            $selectParts[] = "{$parts['expr']} AS dim{$i}_key";
+            $groupParts[] = $parts['expr'];
+        }
+        $force = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER);
+        $sql = '
+            SELECT ' . implode(",\n                       ", $selectParts) . ',
+                       COUNT(*) AS clicks,
+                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
+                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN 1 ELSE 0 END) AS direct_clicks,
+                       COALESCE(SUM(cl.cost), 0) AS manual_cost
+            FROM clicks cl' . $force . '
+            WHERE cl.exclude_from_stats = 1 AND cl.ts >= ? AND cl.ts <= ? AND cl.campaign_id = ?' . $filterSql . '
+            GROUP BY ' . implode(', ', $groupParts);
+        $types = 'ssi' . $filterTypes;
+        $params = array_merge([$utcFrom, $utcTo, $campaignId], $filterParams);
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return;
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        while ($row = $result->fetch_assoc()) {
+            $keyParts = [];
+            foreach ($dimensions as $i => $_) {
+                $keyParts[] = (string) ($row["dim{$i}_key"] ?? 'N/A');
+            }
+            $composite = implode("\x1f", $keyParts);
+            if (!isset($byKey[$composite])) {
+                continue;
+            }
+            $byKey[$composite]['clicks'] = max(0, (int) $byKey[$composite]['clicks'] - (int) ($row['clicks'] ?? 0));
+            $byKey[$composite]['lp_clicks'] = max(0, (int) $byKey[$composite]['lp_clicks'] - (int) ($row['lp_clicks'] ?? 0));
+            $byKey[$composite]['direct_clicks'] = max(0, (int) $byKey[$composite]['direct_clicks'] - (int) ($row['direct_clicks'] ?? 0));
+            $byKey[$composite]['manual_cost'] = max(0.0, (float) $byKey[$composite]['manual_cost'] - (float) ($row['manual_cost'] ?? 0));
+            if ((int) $byKey[$composite]['clicks'] === 0) {
+                unset($byKey[$composite]);
+            }
+        }
+        $stmt->close();
     }
 
     /**
@@ -3376,7 +3724,7 @@ class CampaignStatsV2Service
             FROM conversions cv{$convForce}
             INNER JOIN clicks cl ON cl.click_id = cv.click_id
             WHERE cv.ts >= ? AND cv.ts <= ?
-              AND cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}
+              AND cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$this->leanJoinExclusionSql()}{$filterSql}
               {$parentSql}
               AND {$convWhere}
             GROUP BY {$groupExpr}
@@ -3868,10 +4216,6 @@ class CampaignStatsV2Service
         ?array $campaign
     ): array {
         $byHour = array_fill(0, 24, ['visitors' => 0, 'clicks' => 0, 'conversions' => 0, 'revenue' => 0.0, 'cost' => 0.0]);
-        $includedSql = '';
-        if (StatsExclusionFlag::columnExists($this->db, 'clicks')) {
-            $includedSql = ' AND cl.exclude_from_stats = 0';
-        }
         $timezoneOffset = CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom);
         $useUtcHour = ($timezoneOffset === '+00:00' || strtoupper($userTimezone) === 'UTC');
 
@@ -3885,27 +4229,29 @@ class CampaignStatsV2Service
             $useUtcHour = true;
         }
 
-        // Single-campaign hourly: campaign_ts, not shared cover (cover walks all campaigns).
+        // Single-campaign hourly visitors: campaign_ts COUNT(*) without exclude.
+        // lp/cost live on cover; SUM on campaign_ts is a ~12s fat lookup.
         $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
 
         if ($useUtcHour) {
             $hourExpr = 'HOUR(cl.ts)';
             $types = 'iss';
             $params = [$campaignId, $utcFrom, $utcTo];
+            $bucketBindTypes = '';
+            $bucketBindParams = [];
         } else {
             $hourExpr = 'FLOOR(TIMESTAMPDIFF(SECOND, ?, cl.ts) / 3600)';
             $types = 'siss';
             $params = [$utcDayStart, $campaignId, $utcFrom, $utcTo];
+            $bucketBindTypes = 's';
+            $bucketBindParams = [$utcDayStart];
         }
 
         $sql = "
             SELECT {$hourExpr} AS hour,
-                   COUNT(*) AS visitors,
-                   SUM(CASE WHEN cl.lp_click = 1 THEN 1 ELSE 0 END) AS clicks,
-                   COALESCE(SUM(cl.cost), 0) AS manual_cost
+                   COUNT(*) AS visitors
             FROM clicks cl{$force}
             WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?
-            {$includedSql}
             GROUP BY hour
             ORDER BY hour ASC
         ";
@@ -3922,28 +4268,59 @@ class CampaignStatsV2Service
                 continue;
             }
             $byHour[$hour]['visitors'] = (int) ($row['visitors'] ?? 0);
-            $byHour[$hour]['clicks'] = (int) ($row['clicks'] ?? 0);
-            $byHour[$hour]['cost'] = (float) ($row['manual_cost'] ?? 0);
         }
         $stmt->close();
-        if ($useUtcHour) {
-            $convHourExpr = 'HOUR(cl.ts)';
-            $convTypes = 'iss';
-            $convParams = [$campaignId, $utcFrom, $utcTo];
-        } else {
-            $convHourExpr = 'FLOOR(TIMESTAMPDIFF(SECOND, ?, cl.ts) / 3600)';
-            $convTypes = 'siss';
-            $convParams = [$utcDayStart, $campaignId, $utcFrom, $utcTo];
+
+        foreach ($this->queryExcludedChartBucketCounts(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $hourExpr,
+            $bucketBindTypes,
+            $bucketBindParams
+        ) as $hourKey => $excluded) {
+            $hour = (int) $hourKey;
+            if ($hour < 0 || $hour > 23) {
+                continue;
+            }
+            $byHour[$hour]['visitors'] = max(0, $byHour[$hour]['visitors'] - $excluded);
         }
+
+        foreach ($this->queryLeanChartLpCostByBucket(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $hourExpr,
+            $bucketBindTypes,
+            $bucketBindParams
+        ) as $hourKey => $metrics) {
+            $hour = (int) $hourKey;
+            if ($hour < 0 || $hour > 23) {
+                continue;
+            }
+            $byHour[$hour]['clicks'] = (int) ($metrics['lp'] ?? 0);
+            $byHour[$hour]['cost'] = (float) ($metrics['cost'] ?? 0);
+        }
+
+        $convHourExpr = $hourExpr;
         $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        $convForce = $this->conversionsTsForceIndex();
+        $joinExcl = $this->leanJoinExclusionSql();
+        if ($useUtcHour) {
+            $convTypes = 'ssiss';
+            $convParams = [$utcFrom, $utcTo, $campaignId, $utcFrom, $utcTo];
+        } else {
+            $convTypes = 'sssiss';
+            $convParams = [$utcDayStart, $utcFrom, $utcTo, $campaignId, $utcFrom, $utcTo];
+        }
         $convSql = "
             SELECT {$convHourExpr} AS hour,
                    COUNT(*) AS conversions,
                    COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
-            FROM clicks cl{$force}
-            INNER JOIN conversions cv ON cv.click_id = cl.click_id
-            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?
-            {$includedSql}
+            FROM conversions cv{$convForce}
+            INNER JOIN clicks cl ON cl.click_id = cv.click_id
+            WHERE cv.ts >= ? AND cv.ts <= ?
+              AND cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$joinExcl}
               AND {$convWhere}
             GROUP BY hour
         ";
@@ -4203,9 +4580,6 @@ class CampaignStatsV2Service
         string $userTimezone,
         ?array $campaign
     ): array {
-        $includedSql = StatsExclusionFlag::columnExists($this->db, 'clicks')
-            ? ' AND cl.exclude_from_stats = 0'
-            : '';
         $timezoneOffset = CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom);
         $useUtcDay = ($timezoneOffset === '+00:00' || strtoupper($userTimezone) === 'UTC'
             || Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcFrom, $utcTo));
@@ -4242,17 +4616,14 @@ class CampaignStatsV2Service
             $dayExpr = 'CASE ' . implode(' ', $parts) . ' END';
         }
 
-        // Single-campaign daily chart: campaign_ts, not shared cover.
+        // Single-campaign daily visitors: campaign_ts COUNT(*) without exclude.
         $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
 
         $sql = "
             SELECT {$dayExpr} AS day,
-                   COUNT(*) AS visitors,
-                   SUM(CASE WHEN cl.lp_click = 1 THEN 1 ELSE 0 END) AS clicks,
-                   COALESCE(SUM(cl.cost), 0) AS manual_cost
+                   COUNT(*) AS visitors
             FROM clicks cl{$force}
             WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?
-            {$includedSql}
             GROUP BY day
             ORDER BY day ASC
         ";
@@ -4267,36 +4638,72 @@ class CampaignStatsV2Service
             'revenue' => [],
             'cost' => [],
         ];
+        $visByDay = [];
         if ($stmt !== false) {
             $stmt->bind_param($types, ...$params);
             $stmt->execute();
             $result = $stmt->get_result();
             while ($row = $result->fetch_assoc()) {
-                $labels[] = (string) ($row['day'] ?? '');
-                $datasets['visitors'][] = (int) ($row['visitors'] ?? 0);
-                $datasets['clicks'][] = (int) ($row['clicks'] ?? 0);
-                $datasets['conversions'][] = 0;
-                $datasets['revenue'][] = 0.0;
-                $datasets['cost'][] = (float) ($row['manual_cost'] ?? 0);
+                $day = (string) ($row['day'] ?? '');
+                if ($day === '') {
+                    continue;
+                }
+                $visByDay[$day] = (int) ($row['visitors'] ?? 0);
             }
             $stmt->close();
         }
+        foreach ($this->queryExcludedChartBucketCounts(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $dayExpr,
+            $caseBindTypes,
+            $caseBindParams
+        ) as $day => $excluded) {
+            if (!isset($visByDay[$day])) {
+                continue;
+            }
+            $visByDay[$day] = max(0, $visByDay[$day] - $excluded);
+        }
+        $lpCostByDay = $this->queryLeanChartLpCostByBucket(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $dayExpr,
+            $caseBindTypes,
+            $caseBindParams
+        );
+        foreach ($visByDay as $day => $visitors) {
+            if ($visitors <= 0 && !isset($lpCostByDay[$day])) {
+                continue;
+            }
+            $labels[] = $day;
+            $datasets['visitors'][] = $visitors;
+            $datasets['clicks'][] = (int) ($lpCostByDay[$day]['lp'] ?? 0);
+            $datasets['conversions'][] = 0;
+            $datasets['revenue'][] = 0.0;
+            $datasets['cost'][] = (float) ($lpCostByDay[$day]['cost'] ?? 0);
+        }
         $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        $convForce = $this->conversionsTsForceIndex();
+        $joinExcl = $this->leanJoinExclusionSql();
         $convSql = "
             SELECT {$dayExpr} AS day,
                    COUNT(*) AS conversions,
                    COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
-            FROM clicks cl{$force}
-            INNER JOIN conversions cv ON cv.click_id = cl.click_id
-            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?
-            {$includedSql}
+            FROM conversions cv{$convForce}
+            INNER JOIN clicks cl ON cl.click_id = cv.click_id
+            WHERE cv.ts >= ? AND cv.ts <= ?
+              AND cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$joinExcl}
               AND {$convWhere}
             GROUP BY day
         ";
+        $convTypes = $caseBindTypes . 'ssiss';
+        $convParams = array_merge($caseBindParams, [$utcFrom, $utcTo, $campaignId, $utcFrom, $utcTo]);
         $convStmt = $this->db->prepare($convSql);
         $convByDay = [];
         if ($convStmt !== false) {
-            $convStmt->bind_param($types, ...$params);
+            $convStmt->bind_param($convTypes, ...$convParams);
             $convStmt->execute();
             $convRes = $convStmt->get_result();
             while ($row = $convRes->fetch_assoc()) {

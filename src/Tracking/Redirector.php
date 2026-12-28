@@ -157,7 +157,7 @@ class Redirector
         }
 
         // Generate unique click ID
-        $clickId = $this->generateClickId();
+        $clickId = ClickId::generate();
 
         // Check rule-based redirects (on campaign click)
         $ruleRedirect = $this->checkRedirectRules($campaign, $params, 'campaign_click');
@@ -167,9 +167,6 @@ class Redirector
             $cost = $this->captureCost($campaign, $params, $detectedTrafficSourceId, $trafficSourceConfig);
             $slugId = isset($campaign['slug_id']) ? (int)$campaign['slug_id'] : null;
             // Resolve {click_id} / append click_id= (same as offer path — rules used to skip this)
-            $ruleRedirect = RedirectRuleDestination::finalize($ruleRedirect, $clickId, $campaign, [
-                'click_id' => $clickId,
-            ]);
             $visit = $this->storeClick(
                 $campaign['id'],
                 $clickId,
@@ -184,6 +181,13 @@ class Redirector
                 true,
                 ['kind' => ClickExit::KIND_REDIRECT_RULE, 'url' => $ruleRedirect]
             );
+            $ruleRedirect = RedirectRuleDestination::finalize($ruleRedirect, $clickId, $campaign, [
+                'click_id' => $clickId,
+            ]);
+            ClickExit::updateStored($this->db, $clickId, ClickExit::resolve([
+                'kind' => ClickExit::KIND_REDIRECT_RULE,
+                'url' => $ruleRedirect,
+            ], BotRoute::decision($campaign, $visit)));
             $this->redirectUnlessBotRoute($campaign, $visit, $ruleRedirect, null);
             return;
         }
@@ -262,9 +266,6 @@ class Redirector
             if ($ruleRedirect) {
                 // Store click before redirect
                 $slugId = isset($campaign['slug_id']) ? (int)$campaign['slug_id'] : null;
-                $ruleRedirect = RedirectRuleDestination::finalize($ruleRedirect, $clickId, $campaign, [
-                    'click_id' => $clickId,
-                ]);
                 $visit = $this->storeClick(
                     $campaign['id'],
                     $clickId,
@@ -284,6 +285,15 @@ class Redirector
                         'landing_page_id' => $landingPageId,
                     ]
                 );
+                $ruleRedirect = RedirectRuleDestination::finalize($ruleRedirect, $clickId, $campaign, [
+                    'click_id' => $clickId,
+                ]);
+                ClickExit::updateStored($this->db, $clickId, ClickExit::resolve([
+                    'kind' => ClickExit::KIND_REDIRECT_RULE,
+                    'url' => $ruleRedirect,
+                    'offer_id' => $offerId,
+                    'landing_page_id' => $landingPageId,
+                ], BotRoute::decision($campaign, $visit)));
                 $this->redirectUnlessBotRoute(
                     $campaign,
                     $visit,
@@ -604,19 +614,7 @@ class Redirector
      */
     private function generateClickId(): string
     {
-        $bytes = random_bytes(16);
-        $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40);
-        $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
-        $hex = bin2hex($bytes);
-
-        return sprintf(
-            '%s-%s-%s-%s-%s',
-            substr($hex, 0, 8),
-            substr($hex, 8, 4),
-            substr($hex, 12, 4),
-            substr($hex, 16, 4),
-            substr($hex, 20, 12)
-        );
+        return ClickId::generate();
     }
 
     /**
@@ -1397,7 +1395,7 @@ class Redirector
      */
     private function storeClick(
         int $campaignId,
-        string $clickId,
+        string &$clickId,
         array $params,
         ?array $cost,
         array $campaign = [],
@@ -1670,10 +1668,39 @@ class Redirector
                 $bindValues[] = $excludeFromStats;
             }
             $bindValues[] = $lpClick;
+            $clickIdBindIndex = $trafficSourceColumnExists ? 5 : 4;
             $stmt->bind_param($paramTypes, ...$bindValues);
 
             try {
-                $stmt->execute();
+                $inserted = false;
+                for ($attempt = 1; $attempt <= 5; $attempt++) {
+                    $errno = 0;
+                    $insertErrorMessage = '';
+                    try {
+                        if ($stmt->execute()) {
+                            $inserted = true;
+                            break;
+                        }
+                        $errno = (int) $stmt->errno;
+                        $insertErrorMessage = (string) $stmt->error;
+                    } catch (\mysqli_sql_exception $insertError) {
+                        $errno = (int) $insertError->getCode();
+                        $insertErrorMessage = $insertError->getMessage();
+                    }
+                    if (
+                        $attempt < 5
+                        && ClickId::isDuplicateKeyError($errno, $insertErrorMessage)
+                    ) {
+                        $clickId = ClickId::generate();
+                        $bindValues[$clickIdBindIndex] = $clickId;
+                        $stmt->bind_param($paramTypes, ...$bindValues);
+                        continue;
+                    }
+                    throw new \RuntimeException($insertErrorMessage !== '' ? $insertErrorMessage : 'Click insert failed');
+                }
+                if (!$inserted) {
+                    throw new \RuntimeException('Click insert failed after unique-id retries');
+                }
 
                 // On-write: UPSERT clicks_daily_summary and token aggregates (no cron)
                 $updater = new DailySummaryUpdater($this->db);

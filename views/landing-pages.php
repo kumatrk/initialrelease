@@ -222,7 +222,7 @@ $db->close();
                                         <?php if ($campaignCount > 0): ?>
                                             <button type="button"
                                                     disabled
-                                                    style="width: 36px; height: 36px; padding: 0; border: 1px solid #ddd; border-radius: 6px; background: #f5f5f5; cursor: not-allowed; display: flex; align-items: center; justify-content: center; color: #bbb; opacity: 0.7;"
+                                                    style="width: 36px; height: 36px; padding: 0; border: 1px solid var(--border-color, #ddd); border-radius: 6px; background: var(--surface-raised, #f5f5f5); cursor: not-allowed; display: flex; align-items: center; justify-content: center; color: var(--text-muted, #64748b);"
                                                     title="Used by <?= $campaignCount ?> <?= $campaignCount === 1 ? 'campaign' : 'campaigns' ?>. Remove from campaigns first.">
                                                 🗑️
                                             </button>
@@ -319,7 +319,7 @@ $db->close();
                                 <?php if ($campaignCount > 0): ?>
                                     <button type="button"
                                             disabled
-                                            style="flex: 1; padding: 8px 12px; font-size: 12px; border: 1px solid #ddd; border-radius: 4px; background: #f5f5f5; cursor: not-allowed; color: #bbb; opacity: 0.7;"
+                                            style="flex: 1; padding: 8px 12px; font-size: 12px; border: 1px solid var(--border-color, #ddd); border-radius: 4px; background: var(--surface-raised, #f5f5f5); cursor: not-allowed; color: var(--text-muted, #64748b);"
                                             title="Used by <?= $campaignCount ?> <?= $campaignCount === 1 ? 'campaign' : 'campaigns' ?>. Remove from campaigns first.">
                                         🗑️ Delete
                                     </button>

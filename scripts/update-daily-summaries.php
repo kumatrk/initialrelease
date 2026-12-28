@@ -20,7 +20,7 @@ require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../config/config.php';
 
 use SimpleKuma\Stats\CampaignStatsExpressions;
-use SimpleKuma\Stats\StatsViewExclusions;
+use SimpleKuma\Stats\StatsHiddenIpService;
 use SimpleKuma\Tracking\ConversionStatsClassifier;
 
 $db = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
@@ -54,7 +54,13 @@ if (!empty($opts['from']) && !empty($opts['to'])) {
     ];
 }
 
-$excl = StatsViewExclusions::andClickWhereSql($db, 'cl');
+// Keep exclude_from_stats=1 rows in the scan so bot_clicks can be rebuilt.
+// StatsViewExclusions adds exclude_from_stats=0, which zeros bot_clicks on every cron.
+$excl = '';
+$ipSql = (new StatsHiddenIpService($db))->exclusionSql('cl');
+if ($ipSql !== '') {
+    $excl = ' AND ' . $ipSql;
+}
 
 $hasArchive = false;
 $archiveCheck = $db->query("SHOW TABLES LIKE 'clicks_archive'");
@@ -109,7 +115,8 @@ foreach ($datesToProcess as $summaryDate) {
         $deleteStmt->execute();
         $deleteStmt->close();
 
-        // WHERE exclusions match DailySummaryUpdater / list / dashboard (FB approval + hidden IPs).
+        // Hidden IPs stay out of summary. Excluded/bot clicks stay in the scan so
+        // bot_clicks can be rebuilt; visitor clicks still use NOT botCond.
         // Rebuild must preserve bot_clicks + optins (same split as on-write DailySummaryUpdater).
         $fromSql = $hasArchive
             ? '(SELECT * FROM clicks WHERE DATE(ts) = ?
@@ -180,7 +187,9 @@ foreach ($datesToProcess as $summaryDate) {
         $botExpr = $hasBotClicksCol
             ? "COUNT(DISTINCT CASE WHEN {$botCond} THEN cl.id END)"
             : null;
-        $optinsExpr = $hasOptinsCol ? 'COALESCE(SUM(conv.optin_count), 0)' : null;
+        $optinsExpr = $hasOptinsCol
+            ? "COALESCE(SUM(CASE WHEN NOT {$botCond} THEN conv.optin_count ELSE 0 END), 0)"
+            : null;
 
         // Column order matches table: … conversions, optins, revenue… then bot_clicks after optins in schema,
         // but INSERT lists only selected columns so order must match SELECT exactly.
@@ -204,7 +213,7 @@ foreach ($datesToProcess as $summaryDate) {
             "{$clicksExpr} as clicks",
             "{$lpExpr} as lp_clicks",
             "{$directExpr} as direct_clicks",
-            'COALESCE(SUM(conv.conversion_count), 0) as conversions',
+            "COALESCE(SUM(CASE WHEN NOT {$botCond} THEN conv.conversion_count ELSE 0 END), 0) as conversions",
         ];
         $dupParts = [
             'clicks = VALUES(clicks)',
@@ -219,15 +228,17 @@ foreach ($datesToProcess as $summaryDate) {
             $dupParts[] = 'optins = VALUES(optins)';
         }
 
+        $visitorCostSql = "COALESCE(SUM(CASE WHEN NOT {$botCond} THEN cl.cost ELSE 0 END), 0)";
+        $visitorRevSql = "COALESCE(SUM(CASE WHEN NOT {$botCond} THEN conv.revenue_sum ELSE 0 END), 0)";
         $roiSql = CampaignStatsExpressions::storedRoiPercentSql(
-            'COALESCE(SUM(conv.revenue_sum), 0)',
-            'COALESCE(SUM(cl.cost), 0)'
+            $visitorRevSql,
+            $visitorCostSql
         );
         $insertCols = array_merge($insertCols, ['revenue', 'cost', 'profit', 'roi']);
         $selectParts = array_merge($selectParts, [
-            'COALESCE(SUM(conv.revenue_sum), 0) as revenue',
-            'COALESCE(SUM(cl.cost), 0) as cost',
-            'COALESCE(SUM(conv.revenue_sum), 0) - COALESCE(SUM(cl.cost), 0) as profit',
+            "{$visitorRevSql} as revenue",
+            "{$visitorCostSql} as cost",
+            "{$visitorRevSql} - {$visitorCostSql} as profit",
             "{$roiSql} as roi",
         ]);
         $dupParts = array_merge($dupParts, [

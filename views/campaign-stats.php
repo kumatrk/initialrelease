@@ -328,6 +328,7 @@ $statsJsVer = file_exists($statsJsPath) ? (string)filemtime($statsJsPath) : '1';
                         <label><input type="checkbox" class="col-toggle" data-col="lp_clicks" checked> Clicks</label>
                         <label><input type="checkbox" class="col-toggle" data-col="ctr" checked> CTR</label>
                         <label><input type="checkbox" class="col-toggle" data-col="cpc"> CPC</label>
+                        <label><input type="checkbox" class="col-toggle" data-col="cpv"> CPV</label>
                         <label><input type="checkbox" class="col-toggle" data-col="cpm"> CPM</label>
                         <label><input type="checkbox" class="col-toggle" data-col="ecpm"> eCPM</label>
                         <label><input type="checkbox" class="col-toggle" data-col="epc"> EPC</label>
@@ -372,6 +373,7 @@ $statsJsVer = file_exists($statsJsPath) ? (string)filemtime($statsJsPath) : '1';
                             <th class="num" data-col="bot_clicks">Bots</th>
                             <th class="num" data-col="lp_only" title="Landing page clicks">LP clicks</th>
                             <th class="num" data-col="cpc" title="Cost divided by clicks">CPC</th>
+                            <th class="num" data-col="cpv" title="Cost divided by visitors">CPV</th>
                             <th class="num" data-col="cpm" title="Cost per 1,000 visitors">CPM</th>
                             <th class="num" data-col="ecpm" title="Revenue per 1,000 visitors">eCPM</th>
                             <th class="num" data-col="epc" title="Revenue divided by clicks">EPC</th>

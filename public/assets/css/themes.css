@@ -11,7 +11,7 @@
  */
 
 @import url('themes/light.css?v=20261018c');
-@import url('themes/clean.css?v=20261017a');
+@import url('themes/clean.css?v=20261227a');
 @import url('themes/dark.css?v=20261028b');
 @import url('themes/midnight.css?v=20261028b');
 @import url('themes/timber.css?v=20261018b');
@@ -910,6 +910,26 @@ body.auth-page .login-header .retro-text {
 [data-theme-base="dark"] [style*="color: #888"],
 [data-theme-base="dark"] [style*="color:#888"] {
     color: var(--color-gray-600) !important;
+}
+
+/* Light / Clean: leftover #999 muted copy fails WCAG on white cards */
+[data-theme-base="light"] [style*="color: #999"],
+[data-theme-base="light"] [style*="color:#999"],
+[data-theme-base="light"] [style*="color: #888"],
+[data-theme-base="light"] [style*="color:#888"] {
+    color: var(--text-muted, #64748b) !important;
+}
+
+/* Light / Clean: neon money green fails on white and pale row tints */
+[data-theme-base="light"] [style*="color: #2ecc71"],
+[data-theme-base="light"] [style*="color:#2ecc71"] {
+    color: #15803d !important;
+}
+
+/* Light / Clean: leftover warn orange on cream badges */
+[data-theme-base="light"] [style*="color: #f57f17"],
+[data-theme-base="light"] [style*="color:#f57f17"] {
+    color: var(--badge-warning-text, #856404) !important;
 }
 
 [data-theme-base="dark"] [style*="color: #333"],
@@ -2161,9 +2181,9 @@ body.auth-page .login-header .retro-text {
 }
 
 .ts-cost-badge--variables_only {
-    background: #fff8e1;
-    color: #f57f17;
-    border: 1px solid #ffe082;
+    background: var(--color-warning-bg, #fff8e1);
+    color: var(--badge-warning-text, #856404);
+    border: 1px solid color-mix(in srgb, var(--badge-warning-text, #856404) 35%, transparent);
 }
 
 .ts-cost-badge--none {
@@ -2386,7 +2406,7 @@ body.ts-template-modal-open {
 
 .ts-template-btn-tag {
     font-size: 10px;
-    color: #f57f17;
+    color: var(--badge-warning-text, #856404);
     margin-top: 8px;
     font-weight: 600;
 }

@@ -1545,7 +1545,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
             ?>
 
             <?php if ($campaignStatsTotal === 0): ?>
-                <div style="text-align: center; padding: 60px; color: #999;">
+                <div style="text-align: center; padding: 60px; color: var(--text-muted, #64748b);">
                     <img src="<?= ASSETS_BASE_URL ?>/assets/images/campaigns.png" alt="Campaigns" style="width: 64px; height: 64px; margin-bottom: 16px;">
                     <?php if ($campaignsSearchQ !== ''): ?>
                     <p>No campaigns match “<?= htmlspecialchars($campaignsSearchQ) ?>”.</p>
@@ -2291,7 +2291,7 @@ if ($editCampaign && isset($editCampaign['id'])) {
                                     <td colspan="6" class="col-name" style="font-weight: 600; color: var(--accent); padding: 12px;">
                                         <span id="toggle-<?= htmlspecialchars($groupId, ENT_QUOTES) ?>">▶</span>
                                         📁 <?= htmlspecialchars($groupName) ?>
-                                        <span style="color: #999; font-weight: normal; margin-left: 8px;">(<?= count($groupCampaigns) ?> campaigns)</span>
+                                        <span style="color: var(--text-muted, #64748b); font-weight: normal; margin-left: 8px;">(<?= count($groupCampaigns) ?> campaigns)</span>
                                 </td>
                                     <td class="cl-group-stat cl-stat-views col-num" data-col="views" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
                                     <td class="cl-group-stat cl-stat-clicks col-num" data-col="clicks" style="font-size: 12px; font-weight: 600; color: #666;">—</td>
