@@ -2,8 +2,8 @@
   "schema": "simplekuma-upgrade-manifest",
   "schema_version": 1,
   "release": {
-    "version": "1.1.5.51",
-    "release_date": "2026-12-14",
+    "version": "1.1.5.61",
+    "release_date": "2026-12-31",
     "channel": "stable"
   },
   "purpose": "Overlay this release onto an existing install without replacing config, storage, or database data.",
@@ -247,6 +247,26 @@
     {
       "file": "database/migrations/116_add_currency_fx_rates.sql",
       "description": "currency_fx_rates cache table + offers.fx_rate_manual lock for auto FX refresh"
+    },
+    {
+      "file": "database/migrations/117_honeycomb_addon_jobs.sql",
+      "description": "Honeycomb on-demand addon job queue"
+    },
+    {
+      "file": "database/migrations/118_clicks_campaign_ts_tracker_indexes.sql",
+      "description": "Additive campaign_id+ts covering indexes for Hermes Breakdown tracker dims"
+    },
+    {
+      "file": "database/migrations/119_clicks_campaign_ts_isp_connection_language.sql",
+      "description": "Additive campaign_id+ts covering indexes for ISP, Connection Type, and Browser Language Breakdown"
+    },
+    {
+      "file": "database/migrations/120_clicks_campaign_ts_ip.sql",
+      "description": "Additive campaign_id+ts+ip covering index for IP Breakdown"
+    },
+    {
+      "file": "database/migrations/121_clicks_campaign_ts_traffic_source_cover.sql",
+      "description": "Additive campaign_id+ts+traffic_source covering index for Dashboard auto-detect rows"
     }
   ],
   "agent_workflow": [
@@ -279,7 +299,7 @@
       "commands": [
         "php scripts/verify-production-security.php",
         "php scripts/verify-campaign-stats-v2.php --campaign-id=ID --from=YYYY-MM-DD --to=YYYY-MM-DD (dev/staging — scripts not in production zip)",
-        "confirm version.php shows 1.1.5.41",
+        "confirm version.php shows 1.1.5.61",
         "confirm /km/{campaign_key} still redirects",
         "confirm admin campaign-list loads"
       ]
@@ -287,8 +307,8 @@
   ],
   "success_criteria": [
     "config/config.php SHA-256 unchanged after --apply",
-    "version.php reports 1.1.5.51",
-    "migrations through 116 applied or already present",
+    "version.php reports 1.1.5.61",
+    "migrations through 121 applied or already present",
     "campaigns visible in admin",
     "legacy /km/ tracking links still work",
     "Facebook Marketing Fetch Ad Accounts works with ads_read + ads_management (no business_management required)"
@@ -313,6 +333,11 @@
     "database/migrations/114_add_offer_url_suffix.sql",
     "database/migrations/115_add_payout_currency_fx.sql",
     "database/migrations/116_add_currency_fx_rates.sql",
+    "database/migrations/117_honeycomb_addon_jobs.sql",
+    "database/migrations/118_clicks_campaign_ts_tracker_indexes.sql",
+    "database/migrations/119_clicks_campaign_ts_isp_connection_language.sql",
+    "database/migrations/120_clicks_campaign_ts_ip.sql",
+    "database/migrations/121_clicks_campaign_ts_traffic_source_cover.sql",
     "public/api-fx-rate.php",
     "public/api/mcp.php",
     "scripts/update-fx-rates.php",

@@ -36,6 +36,31 @@ class CampaignStatsExpressions
     ];
 
     /**
+     * Sargable equality for a built-in click column so date-range filters can
+     * stay on idx_clicks_campaign_ts_{dim}. GROUP BY still uses
+     * COALESCE(NULLIF(TRIM(col), ''), 'N/A'); ingest stores trimmed values.
+     *
+     * @return array{0: string, 1: string, 2: list<mixed>}|null
+     */
+    public static function builtinColumnFilterSql(string $dim, string $value, string $alias = 'cl'): ?array
+    {
+        $dim = self::unwrapDimensionKey($dim);
+        if (!isset(self::BUILTIN_COLUMN_MAP[$dim])) {
+            return null;
+        }
+        $col = self::BUILTIN_COLUMN_MAP[$dim];
+        if (str_starts_with($col, 'cl.')) {
+            $col = $alias . '.' . substr($col, 3);
+        }
+        $value = trim($value);
+        if ($value === '' || strcasecmp($value, 'N/A') === 0) {
+            return [" AND ({$col} IS NULL OR {$col} = '')", '', []];
+        }
+
+        return [" AND {$col} = ?", 's', [$value]];
+    }
+
+    /**
      * Prefix for traffic-source token dims whose param collides with a tracker/core key
      * (e.g. RollerAds "TS Device" uses param `device` → dimension key `ts:device`).
      */

@@ -166,6 +166,15 @@ if ($page === 'campaign-stats-v2') {
     exit;
 }
 
+// Legacy Campaign Stats still runs FacebookCostAggregator unmatched-cost over
+// clicks and 500s on 100k Last 7. Send bookmarks to the current stats page.
+if ($page === 'campaign-stats-legacy') {
+    $params = $_GET;
+    $params['page'] = 'campaign-stats';
+    header('Location: ' . APP_BASE_URL . '/index.php?' . http_build_query($params));
+    exit;
+}
+
 // Allowed pages
 $allowedPages = [
     'dashboard',

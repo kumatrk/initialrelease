@@ -92,20 +92,19 @@ class CampaignStatsBreakdownService
         string $dateTo,
         string $timezone
     ): array {
-        $summary = (new CampaignStatsService($this->db))->getCampaignStats(
+        $s = (new CampaignStatsV2Service($this->db))->withoutBotCounts()->getSummary(
             $campaignId,
             $dateFrom,
             $dateTo,
             $timezone
         );
-        if ($summary === []) {
+        if ($s === []) {
             return [];
         }
 
-        $s = $summary[0];
-
+        // API clicks = visits (V2 visitors). List/V2 KPI cards use clicks = LP+direct.
         return [
-            'clicks' => (int) ($s['clicks'] ?? 0),
+            'clicks' => (int) ($s['visitors'] ?? 0),
             'lp_clicks' => (int) ($s['lp_clicks'] ?? 0),
             'conversions' => (int) ($s['conversions'] ?? 0),
             'cost' => (float) ($s['cost'] ?? 0),

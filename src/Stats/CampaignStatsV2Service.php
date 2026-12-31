@@ -34,6 +34,9 @@ class CampaignStatsV2Service
     /** @var list<string> Allowed token filter keys for the breakdown in progress. */
     private array $activeFilterKeys = [];
 
+    /** @var array<string, array<string, mixed>> */
+    private array $summaryMemo = [];
+
     /** Max calendar days for raw-click breakdown queries. */
     public const MAX_BREAKDOWN_DAYS = 90;
 
@@ -67,8 +70,29 @@ class CampaignStatsV2Service
         string $timezone,
         ?CampaignStatsQueryFilters $filters = null
     ): array {
-        ReportingQueryCancel::throwIfAborted();
         $filters ??= new CampaignStatsQueryFilters();
+        $memoKey = $campaignId . '|' . $dateFrom . '|' . $dateTo . '|' . $timezone . '|'
+            . (int) $this->withBots . '|'
+            . (string) $filters->trafficSourceId . '|' . (string) $filters->offerId . '|'
+            . (string) $filters->landingPageId . '|' . (string) $filters->tokenParam . '|'
+            . (string) $filters->tokenValue;
+        if (isset($this->summaryMemo[$memoKey])) {
+            return $this->summaryMemo[$memoKey];
+        }
+        $summary = $this->computeSummary($campaignId, $dateFrom, $dateTo, $timezone, $filters);
+        $this->summaryMemo[$memoKey] = $summary;
+
+        return $summary;
+    }
+
+    private function computeSummary(
+        int $campaignId,
+        string $dateFrom,
+        string $dateTo,
+        string $timezone,
+        CampaignStatsQueryFilters $filters
+    ): array {
+        ReportingQueryCancel::throwIfAborted();
         $utcRange = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $timezone);
         $segments = TimezoneSummaryBlend::segments($utcRange['from'], $utcRange['to']);
         $campaign = (new Campaign($this->db))->getById($campaignId);
@@ -172,6 +196,47 @@ class CampaignStatsV2Service
                         );
                     }
                 }
+            }
+        }
+
+        // Token / offer / landing filters cannot use daily summary. Stay on lean
+        // COUNT(*) + conversions-first; never wrap visitor totals in scoped cost joins.
+        if ($filters->hasActiveFilters()) {
+            $this->activeFilterKeys = $this->filterableKeys($campaignId, $dateFrom, $dateTo, $timezone);
+            $lean = $this->queryLeanSummaryTotals(
+                $campaignId,
+                $utcRange['from'],
+                $utcRange['to'],
+                $filters
+            );
+            if ($lean !== null) {
+                ReportingQueryCancel::throwIfAborted();
+                $costOverride = $this->filteredSummaryCostOverride(
+                    $campaignId,
+                    $dateFrom,
+                    $dateTo,
+                    $timezone,
+                    $lean,
+                    $campaign
+                );
+                $lean['bot_clicks'] = $this->filteredBotTotal(
+                    $campaignId,
+                    $utcRange['from'],
+                    $utcRange['to'],
+                    $filters,
+                    $this->activeFilterKeys
+                );
+
+                return $this->buildSummaryFromTotals(
+                    $campaignId,
+                    $dateFrom,
+                    $dateTo,
+                    $timezone,
+                    $lean,
+                    'raw_clicks',
+                    $costOverride,
+                    $campaign
+                );
             }
         }
 
@@ -472,7 +537,26 @@ class CampaignStatsV2Service
         string $timezone,
         CampaignStatsQueryFilters $filters
     ): array {
-        $filterKeys = $this->filterableKeys($campaignId, $dateFrom, $dateTo, $timezone);
+        // Non-UTC hybrid edges must stay timezone-accurate without conversionsAggJoin.
+        // A 29k partial-day edge with that join was ~10s and made filtered Last 7
+        // KPI + Breakdown miss the 20s reporting timeout.
+        $this->activeFilterKeys = $this->filterableKeys($campaignId, $dateFrom, $dateTo, $timezone);
+        $lean = $this->queryLeanSummaryTotals($campaignId, $utcFrom, $utcTo, $filters);
+        if ($lean !== null) {
+            return [
+                'visitors' => (int) ($lean['visitors'] ?? 0),
+                'lp_clicks' => (int) ($lean['lp_clicks'] ?? 0),
+                'direct_clicks' => (int) ($lean['direct_clicks'] ?? 0),
+                'conversions' => (int) ($lean['conversions'] ?? 0),
+                'optins' => (int) ($lean['optins'] ?? 0),
+                // Keep the pre-overlay value for the reliability check on blended totals.
+                'bot_clicks' => 0,
+                'manual_cost' => (float) ($lean['manual_cost'] ?? 0),
+                'revenue' => (float) ($lean['revenue'] ?? 0),
+            ];
+        }
+
+        $filterKeys = $this->activeFilterKeys;
         $clicksTable = $this->clicksTable;
         $usePersistedFlag = StatsExclusionFlag::columnExists($this->db, $clicksTable);
         $visitors = CampaignStatsExpressions::visitorCountExpr('cl', 'ts', $usePersistedFlag);
@@ -626,6 +710,11 @@ class CampaignStatsV2Service
                 $parentPath,
                 $filters
             );
+            // Empty token daily is missing pre-agg, not zero traffic. Lean GROUP BY
+            // still has the click values (source / ad_id / campaign_id on PERF seed).
+            if ($rows === [] && $this->isTokenBreakdownDimension($groupBy)) {
+                return null;
+            }
         } elseif ($parentPath === [] && $this->isTokenBreakdownDimension($groupBy)) {
             // Token daily is already one row per name. A non-UTC "today" must not
             // replace those costs with a visitor share of the campaign total.
@@ -1385,23 +1474,33 @@ class CampaignStatsV2Service
         ReportingQueryCancel::throwIfAborted();
         $filters ??= new CampaignStatsQueryFilters();
 
-        $hour = $this->insightSeriesFromBreakdown(
-            $campaignId,
-            $dateFrom,
-            $dateTo,
-            $timezone,
-            'hour',
-            $filters
-        );
-        ReportingQueryCancel::throwIfAborted();
-        $dayOfWeek = $this->insightSeriesFromBreakdown(
-            $campaignId,
-            $dateFrom,
-            $dateTo,
-            $timezone,
-            'day_of_week',
-            $filters
-        );
+        if ($filters->hasActiveFilters()) {
+            [$hour, $dayOfWeek] = $this->insightSeriesFromFilteredLean(
+                $campaignId,
+                $dateFrom,
+                $dateTo,
+                $timezone,
+                $filters
+            );
+        } else {
+            $hour = $this->insightSeriesFromBreakdown(
+                $campaignId,
+                $dateFrom,
+                $dateTo,
+                $timezone,
+                'hour',
+                $filters
+            );
+            ReportingQueryCancel::throwIfAborted();
+            $dayOfWeek = $this->insightSeriesFromBreakdown(
+                $campaignId,
+                $dateFrom,
+                $dateTo,
+                $timezone,
+                'day_of_week',
+                $filters
+            );
+        }
 
         return [
             'hour' => $hour,
@@ -1412,6 +1511,149 @@ class CampaignStatsV2Service
                 'best_day' => $this->insightExtreme($dayOfWeek, true),
                 'worst_day' => $this->insightExtreme($dayOfWeek, false),
             ],
+        ];
+    }
+
+    /**
+     * Filtered Chart insights: one covering scan for hour + day-of-week.
+     * Two full filtered Breakdowns were ~12–16s each and missed the 20s timeout.
+     *
+     * @return array{0: array{labels: list<string>, visitors: list<int>, clicks: list<int>, conversions: list<int>, cost: list<float>, revenue: list<float>, profit: list<float>}, 1: array{labels: list<string>, visitors: list<int>, clicks: list<int>, conversions: list<int>, cost: list<float>, revenue: list<float>, profit: list<float>}}
+     */
+    private function insightSeriesFromFilteredLean(
+        int $campaignId,
+        string $dateFrom,
+        string $dateTo,
+        string $timezone,
+        CampaignStatsQueryFilters $filters
+    ): array {
+        $utcRange = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $timezone);
+        $this->activeFilterKeys = $this->filterableKeys($campaignId, $dateFrom, $dateTo, $timezone);
+        $hourCounts = $this->queryLeanCoveringBreakdownCounts(
+            $campaignId,
+            $utcRange['from'],
+            $utcRange['to'],
+            $timezone,
+            ['hour'],
+            [],
+            $filters,
+            $this->activeFilterKeys
+        );
+        $dowCounts = $this->queryLeanCoveringBreakdownCounts(
+            $campaignId,
+            $utcRange['from'],
+            $utcRange['to'],
+            $timezone,
+            ['day_of_week'],
+            [],
+            $filters,
+            $this->activeFilterKeys
+        );
+        $offset = CampaignStatsExpressions::mysqlTimezoneOffset($timezone, $dateFrom);
+        $hourParts = CampaignStatsExpressions::groupKeyParts('hour', $offset);
+        $dowParts = CampaignStatsExpressions::groupKeyParts('day_of_week', $offset);
+        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql(
+            $this->db,
+            'cl',
+            $this->activeFilterKeys,
+            false
+        );
+        $this->attachLeanConversionBreakdownByGroup(
+            $hourCounts,
+            $hourParts['expr'],
+            $campaignId,
+            $utcRange['from'],
+            $utcRange['to'],
+            '',
+            '',
+            $filterSql,
+            $filterTypes,
+            $filterParams,
+            '',
+            '',
+            []
+        );
+        $this->attachLeanConversionBreakdownByGroup(
+            $dowCounts,
+            $dowParts['expr'],
+            $campaignId,
+            $utcRange['from'],
+            $utcRange['to'],
+            '',
+            '',
+            $filterSql,
+            $filterTypes,
+            $filterParams,
+            '',
+            '',
+            []
+        );
+        $summary = $this->getSummary($campaignId, $dateFrom, $dateTo, $timezone, $filters);
+        $cost = (float) ($summary['cost'] ?? 0);
+        $hourVisitors = 0;
+        foreach ($hourCounts as $row) {
+            $hourVisitors += (int) ($row['clicks'] ?? 0);
+        }
+
+        return [
+            $this->insightSeriesFromCountMap($hourCounts, $cost, $hourVisitors, 'hour'),
+            $this->insightSeriesFromCountMap($dowCounts, $cost, $hourVisitors, 'day_of_week'),
+        ];
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $byKey
+     * @return array{labels: list<string>, visitors: list<int>, clicks: list<int>, conversions: list<int>, cost: list<float>, revenue: list<float>, profit: list<float>}
+     */
+    private function insightSeriesFromCountMap(array $byKey, float $campaignCost, int $visitorSum, string $dimension): array
+    {
+        $filled = [];
+        if ($dimension === 'hour') {
+            for ($h = 0; $h < 24; $h++) {
+                $filled[(string) $h] = $byKey[(string) $h] ?? ['clicks' => 0, 'lp_clicks' => 0, 'conversions' => 0, 'revenue' => 0.0];
+            }
+        } elseif ($dimension === 'day_of_week') {
+            for ($d = 0; $d < 7; $d++) {
+                $filled[(string) $d] = $byKey[(string) $d] ?? ['clicks' => 0, 'lp_clicks' => 0, 'conversions' => 0, 'revenue' => 0.0];
+            }
+        } else {
+            $filled = $byKey;
+            ksort($filled, SORT_NATURAL);
+        }
+        $labels = [];
+        $visitors = [];
+        $clicks = [];
+        $conversions = [];
+        $cost = [];
+        $revenue = [];
+        $profit = [];
+        foreach ($filled as $key => $row) {
+            $v = (int) ($row['clicks'] ?? 0);
+            $rowCost = $visitorSum > 0 ? round($campaignCost * ($v / $visitorSum), 4) : 0.0;
+            $rev = (float) ($row['revenue'] ?? 0);
+            if ($dimension === 'hour' && ctype_digit((string) $key)) {
+                $labels[] = CampaignStatsExpressions::formatHourLabel((int) $key);
+            } elseif ($dimension === 'day_of_week' && ctype_digit((string) $key)) {
+                $labels[] = CampaignStatsExpressions::formatDayOfWeekLabel((int) $key);
+            } else {
+                $labels[] = (string) $key;
+            }
+            $visitors[] = $v;
+            $clicks[] = (int) ($row['lp_clicks'] ?? 0);
+            $conversions[] = (int) ($row['conversions'] ?? 0);
+            $cost[] = $rowCost;
+            $revenue[] = round($rev, 4);
+            $profit[] = round($rev - $rowCost, 4);
+        }
+
+        return [
+            'labels' => $labels,
+            'visitors' => $visitors,
+            'clicks' => $clicks,
+            'conversions' => $conversions,
+            'cost' => $cost,
+            'revenue' => $revenue,
+            'profit' => $profit,
         ];
     }
 
@@ -1949,17 +2191,30 @@ class CampaignStatsV2Service
             $utcTo,
             $userTimezone,
             $dateFrom,
+            $dateTo,
             $filters,
             $filterKeys
         );
 
-        if ($apiCost) {
+        if ($apiCost && !$filters->requiresScopedCost()) {
             $rows = $this->overlayMappedMetaCostsOnFlatRows(
                 $campaignId,
                 $dimensions,
                 $rows,
                 $utcFrom,
                 $utcTo,
+                $campaign
+            );
+        }
+
+        if ($filters->requiresScopedCost()) {
+            $rows = $this->shareFilteredCostOnBreakdownRows(
+                $campaignId,
+                $dateFrom,
+                $dateTo,
+                $userTimezone,
+                $filters,
+                $rows,
                 $campaign
             );
         }
@@ -2448,10 +2703,11 @@ class CampaignStatsV2Service
             );
         }
 
-        // Raw path: metrics from clicks; Meta/Google spend overlaid from hourly tables unless
-        // advanced filters require scoped per-click allocation (never scan cost joins at 100k+).
+        // Raw path: metrics from clicks; Meta/Google spend overlaid from hourly tables.
+        // Filtered reports stay on the lean COUNT(*) path — scoped cost joins on 100k
+        // visitor rows exceed max_statement_time (KPI cards can still load from summary).
         $apiCost = $this->campaignUsesIntegratedApiCost($campaign);
-        $useApiCostJoins = $apiCost && $filters->requiresScopedCost();
+        $useApiCostJoins = false;
 
         if (!$useApiCostJoins) {
             $allRows = $this->queryLeanBreakdownAggregateRows(
@@ -2466,7 +2722,7 @@ class CampaignStatsV2Service
                 $filters,
                 $filterKeys
             );
-            if ($apiCost) {
+            if ($apiCost && !$filters->requiresScopedCost()) {
                 $allRows = $this->overlayMappedMetaCostsOnBreakdownRows(
                     $campaignId,
                     $groupBy,
@@ -2476,6 +2732,16 @@ class CampaignStatsV2Service
                     $campaign,
                     $parentPath,
                     CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom)
+                );
+            } elseif ($filters->requiresScopedCost()) {
+                $allRows = $this->shareFilteredCostOnBreakdownRows(
+                    $campaignId,
+                    $dateFrom,
+                    $dateTo,
+                    $userTimezone,
+                    $filters,
+                    $allRows,
+                    $campaign
                 );
             }
             $allRows = $this->applyRawBots($allRows, $this->leanBots, [$groupBy]);
@@ -2636,7 +2902,7 @@ class CampaignStatsV2Service
             }
         }
 
-        return $this->queryLeanSummaryTotals(
+        $totals = $this->queryLeanSummaryTotals(
             $campaignId,
             $utcFrom,
             $utcTo,
@@ -2644,6 +2910,19 @@ class CampaignStatsV2Service
             $parentPath,
             $timezoneOffset
         );
+        if ($totals !== null && $filters->requiresScopedCost()) {
+            $campaign = (new Campaign($this->db))->getById($campaignId);
+            $totals['manual_cost'] = $this->filteredSummaryCostOverride(
+                $campaignId,
+                $dateFrom,
+                $dateTo,
+                $userTimezone,
+                $totals,
+                $campaign
+            ) ?? (float) ($totals['manual_cost'] ?? 0);
+        }
+
+        return $totals;
     }
 
     /**
@@ -2837,8 +3116,13 @@ class CampaignStatsV2Service
         $parentDim = CampaignStatsExpressions::unwrapDimensionKey(
             (string) ($parentPath[count($parentPath) - 1]['dimension'] ?? '')
         );
-        $dimIndex = $this->campaignTsCompositeIndexForDim($parentDim)
-            ?? $this->campaignDimIndexForDim($parentDim);
+        if ($parentDim === 'landing') {
+            $cover = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER);
+            if ($cover !== '') {
+                return $cover;
+            }
+        }
+        $dimIndex = $this->campaignTsCompositeIndexForDim($parentDim);
         if ($dimIndex !== null) {
             $force = ClicksIndexHints::forceIndex($this->db, $dimIndex);
             if ($force !== '') {
@@ -2850,21 +3134,9 @@ class CampaignStatsV2Service
     }
 
     /**
-     * Campaign-leading dim indexes that omit ts (language / isp / connection).
-     * Same indexes L0 already forces for those breakdowns.
-     */
-    private function campaignDimIndexForDim(string $dim): ?string
-    {
-        return match ($dim) {
-            'isp' => 'idx_clicks_campaign_isp',
-            'connection_type' => 'idx_clicks_campaign_connection_type',
-            'language' => 'idx_clicks_campaign_language',
-            default => null,
-        };
-    }
-
-    /**
-     * Campaign + ts + dim composites from migration 118 / Meta generated columns.
+     * Campaign + ts + dim composites from migrations 118–119 / Meta generated columns.
+     * ISP / Connection Type / Language must include ts: the older campaign+dim
+     * indexes walk every historical click for the campaign on a date-range COUNT.
      */
     private function campaignTsCompositeIndexForDim(string $dim): ?string
     {
@@ -2880,6 +3152,10 @@ class CampaignStatsV2Service
             'os_version' => 'idx_clicks_campaign_ts_os_version',
             'browser' => 'idx_clicks_campaign_ts_browser',
             'browser_version' => 'idx_clicks_campaign_ts_browser_version',
+            'isp' => 'idx_clicks_campaign_ts_isp',
+            'connection_type' => 'idx_clicks_campaign_ts_connection_type',
+            'language' => 'idx_clicks_campaign_ts_language',
+            'ip' => 'idx_clicks_campaign_ts_ip',
             'ad_name' => 'idx_clicks_campaign_ts_ad_name_value',
             'adset_name' => 'idx_clicks_campaign_ts_adset_name_value',
             'ad_id' => 'idx_clicks_campaign_ts_ad_id',
@@ -2907,13 +3183,36 @@ class CampaignStatsV2Service
         $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $this->activeFilterKeys);
 
+        // Filters / nest parents read columns the cover omits. COUNT(*) on the
+        // matching ts composite, then share campaign lp/cost — never SUM(lp_click)
+        // on idx_campaign_ts with exclude_from_stats (fat lookups, ~20s / 100k).
+        if ($parentPath !== [] || $filters->hasActiveFilters()) {
+            $scoped = $this->queryLeanScopedShareTotals(
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $filters,
+                $parentPath,
+                $timezoneOffset,
+                $parentSql,
+                $parentParams,
+                $parentTypes,
+                $filterSql,
+                $filterTypes,
+                $filterParams
+            );
+            if ($scoped !== null) {
+                return $scoped;
+            }
+        }
+
         // Prefer cover when we need exclude + lp_click + cost in one pass: those columns
         // live on idx_clicks_ts_stats_cover. Putting exclude_from_stats on idx_campaign_ts
         // forces fat row lookups (~8s / 75k) and breaks Offer proportional lean.
         // Nest under offer keeps the offer composite (parent filter selectivity).
-        // Other nest parents stay on campaign_ts: language/isp indexes omit ts, so
-        // forcing them on a date-range SUM walks all-time rows for that campaign.
-        // A token filter reads columns cover omits, so keep that scan on one campaign.
+        // Other nest parents stay on campaign_ts for SUM(lp_click)/SUM(cost): those
+        // columns are not on the dim ts composites. A token filter reads columns
+        // cover omits, so keep that scan on one campaign.
         $useCoverTotals = $hasExclusionFlag && $parentPath === []
             && !($filters->hasTokenFilter() && in_array($filters->tokenParam, $this->activeFilterKeys, true))
             && ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER) !== '';
@@ -3027,6 +3326,597 @@ class CampaignStatsV2Service
     }
 
     /**
+     * Filtered / nested totals: index-only visitor COUNT, campaign lp/cost share,
+     * conversions-first. Avoids SUM(lp_click)/SUM(cost) fat lookups.
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     * @param list<mixed> $parentParams
+     * @param list<mixed> $filterParams
+     * @return array{visitors: int, lp_clicks: int, direct_clicks: int, conversions: int, manual_cost: float, revenue: float}|null
+     */
+    private function queryLeanScopedShareTotals(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        CampaignStatsQueryFilters $filters,
+        array $parentPath,
+        string $timezoneOffset,
+        string $parentSql,
+        array $parentParams,
+        string $parentTypes,
+        string $filterSql,
+        string $filterTypes,
+        array $filterParams
+    ): ?array {
+        unset($filterSql, $filterTypes, $filterParams);
+        $campaignTotals = $this->queryLeanSummaryTotals(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            new CampaignStatsQueryFilters(),
+            [],
+            $timezoneOffset
+        );
+        if ($campaignTotals === null) {
+            return null;
+        }
+
+        [$leanFilterSql, $leanFilterTypes, $leanFilterParams] = $filters->clickFilterSql(
+            $this->db,
+            'cl',
+            $this->activeFilterKeys,
+            false
+        );
+        $force = $this->leanScopedCountForce($filters, $parentPath);
+        $includedSql = $this->leanIncludedExclusionSql($force, $campaignId, $utcFrom, $utcTo);
+        $sql = "
+            SELECT COUNT(*) AS visitors
+            FROM clicks cl{$force}
+            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$leanFilterSql}{$parentSql}
+        ";
+        $types = 'iss' . $leanFilterTypes . $parentTypes;
+        $params = array_merge([$campaignId, $utcFrom, $utcTo], $leanFilterParams, $parentParams);
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return null;
+        }
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc() ?: [];
+        $stmt->close();
+        $visitors = (int) ($row['visitors'] ?? 0);
+        if ($includedSql === '') {
+            $visitors -= $this->countExcludedLeanClicks(
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $leanFilterSql,
+                $leanFilterTypes,
+                $leanFilterParams,
+                $parentSql,
+                $parentTypes,
+                $parentParams
+            );
+        }
+        $visitors = max(0, $visitors);
+
+        $parentConv = $this->queryLeanParentConversionTotals(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $filters,
+            $parentPath,
+            $timezoneOffset
+        );
+        $allVisitors = (int) ($campaignTotals['visitors'] ?? 0);
+        $share = ($allVisitors > 0) ? ($visitors / $allVisitors) : 0.0;
+
+        return [
+            'visitors' => $visitors,
+            'lp_clicks' => (int) round(((int) ($campaignTotals['lp_clicks'] ?? 0)) * $share),
+            'direct_clicks' => (int) round(((int) ($campaignTotals['direct_clicks'] ?? 0)) * $share),
+            'conversions' => (int) ($parentConv['conversions'] ?? 0),
+            'optins' => (int) ($parentConv['optins'] ?? 0),
+            'bot_clicks' => 0,
+            'manual_cost' => round(((float) ($campaignTotals['manual_cost'] ?? 0)) * $share, 4),
+            'revenue' => (float) ($parentConv['revenue'] ?? 0),
+        ];
+    }
+
+    /**
+     * FORCE INDEX for a filtered or nested visitor COUNT.
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     */
+    private function leanScopedCountForce(CampaignStatsQueryFilters $filters, array $parentPath): string
+    {
+        if ($parentPath !== []) {
+            return $this->nestParentCountForceIndex($parentPath);
+        }
+        if ($filters->hasTokenFilter()) {
+            $index = $this->campaignTsCompositeIndexForDim(
+                CampaignStatsExpressions::unwrapDimensionKey((string) $filters->tokenParam)
+            );
+            if ($index !== null) {
+                $force = ClicksIndexHints::forceIndex($this->db, $index);
+                if ($force !== '') {
+                    return $force;
+                }
+            }
+        }
+        if ($filters->offerId !== null) {
+            $force = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::CAMPAIGN_TS_OFFER);
+            if ($force !== '') {
+                return $force;
+            }
+        }
+        if ($filters->landingPageId !== null) {
+            $force = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER);
+            if ($force !== '') {
+                return $force;
+            }
+        }
+
+        return ClicksIndexHints::singleCampaignRangeForce($this->db);
+    }
+
+    /**
+     * FORCE INDEX for multi-dim flat COUNT(*). Prefer the first dim ts composite.
+     *
+     * @param list<string> $dimensions
+     */
+    private function leanFlatForceIndex(array $dimensions, CampaignStatsQueryFilters $filters): string
+    {
+        if ($filters->hasTokenFilter()) {
+            $filterIndex = $this->campaignTsCompositeIndexForDim(
+                CampaignStatsExpressions::unwrapDimensionKey((string) $filters->tokenParam)
+            );
+            if ($filterIndex !== null) {
+                $force = ClicksIndexHints::forceIndex($this->db, $filterIndex);
+                if ($force !== '') {
+                    return $force;
+                }
+            }
+        }
+        $first = CampaignStatsExpressions::unwrapDimensionKey((string) ($dimensions[0] ?? ''));
+        if ($first === 'landing') {
+            $cover = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER);
+            if ($cover !== '') {
+                return $cover;
+            }
+        }
+        $index = $this->campaignTsCompositeIndexForDim($first);
+        if ($index !== null) {
+            $force = ClicksIndexHints::forceIndex($this->db, $index);
+            if ($force !== '') {
+                return $force;
+            }
+        }
+        if ($first === 'offer') {
+            $force = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::CAMPAIGN_TS_OFFER);
+            if ($force !== '') {
+                return $force;
+            }
+        }
+
+        return ClicksIndexHints::singleCampaignRangeForce($this->db);
+    }
+
+    /**
+     * Filtered KPI cost: share the unfiltered campaign total by visitor grain.
+     *
+     * @param array<string, mixed> $lean
+     * @param array<string, mixed>|null $campaign
+     */
+    private function filteredSummaryCostOverride(
+        int $campaignId,
+        string $dateFrom,
+        string $dateTo,
+        string $timezone,
+        array $lean,
+        ?array $campaign
+    ): ?float {
+        if (!$this->campaignUsesIntegratedApiCost($campaign)) {
+            return (float) ($lean['manual_cost'] ?? 0);
+        }
+        $unfiltered = $this->getSummary($campaignId, $dateFrom, $dateTo, $timezone, new CampaignStatsQueryFilters());
+        $allVisitors = (int) ($unfiltered['visitors'] ?? 0);
+        $share = $allVisitors > 0 ? ((int) ($lean['visitors'] ?? 0) / $allVisitors) : 0.0;
+
+        return round(((float) ($unfiltered['cost'] ?? 0)) * $share, 4);
+    }
+
+    /**
+     * Put filtered campaign cost onto lean breakdown rows by visitor share.
+     *
+     * @param list<array<string, mixed>> $rows
+     * @param array<string, mixed>|null $campaign
+     * @return list<array<string, mixed>>
+     */
+    private function shareFilteredCostOnBreakdownRows(
+        int $campaignId,
+        string $dateFrom,
+        string $dateTo,
+        string $timezone,
+        CampaignStatsQueryFilters $filters,
+        array $rows,
+        ?array $campaign
+    ): array {
+        $summary = $this->getSummary($campaignId, $dateFrom, $dateTo, $timezone, $filters);
+        $cost = (float) ($summary['cost'] ?? 0);
+        $visitorSum = 0;
+        foreach ($rows as $row) {
+            $visitorSum += (int) ($row['clicks'] ?? $row['visitors'] ?? 0);
+        }
+        if ($visitorSum <= 0) {
+            return $rows;
+        }
+        foreach ($rows as &$row) {
+            $visitors = (int) ($row['clicks'] ?? $row['visitors'] ?? 0);
+            $rowCost = round($cost * ($visitors / $visitorSum), 4);
+            $row['cost'] = $rowCost;
+            $row['manual_cost'] = $rowCost;
+            $revenue = (float) ($row['revenue'] ?? 0);
+            $row['profit'] = $revenue - $rowCost;
+            $row['roi'] = $rowCost > 0 ? (($revenue - $rowCost) / $rowCost) * 100 : 0.0;
+        }
+        unset($row, $campaign);
+
+        return $rows;
+    }
+
+    /**
+     * Covering id scans + PHP GROUP BY when nest/filter/flat needs a column the
+     * forced index does not cover. Fat-reading a second dim on 50k+ rows hits
+     * max_statement_time (~22s / 72k).
+     *
+     * @param list<string> $dimensions
+     * @param list<array{dimension: string, value: string}> $parentPath
+     * @param list<string> $filterKeys
+     * @return array<string, array<string, mixed>>
+     */
+    private function queryLeanCoveringBreakdownCounts(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        string $userTimezone,
+        array $dimensions,
+        array $parentPath,
+        CampaignStatsQueryFilters $filters,
+        array $filterKeys
+    ): array {
+        $ids = $this->scanCoveringClickIds($campaignId, $utcFrom, $utcTo);
+        if ($ids === []) {
+            return [];
+        }
+        $excluded = $this->scanExcludedClickIdSet($campaignId, $utcFrom, $utcTo);
+        $maps = [];
+        $needed = $dimensions;
+        foreach ($parentPath as $parent) {
+            $needed[] = (string) ($parent['dimension'] ?? '');
+        }
+        if ($filters->hasTokenFilter() && in_array((string) $filters->tokenParam, $filterKeys, true)) {
+            $needed[] = (string) $filters->tokenParam;
+        }
+        if ($filters->offerId !== null) {
+            $needed[] = 'offer';
+        }
+        if ($filters->landingPageId !== null) {
+            $needed[] = 'landing';
+        }
+        foreach (array_unique($needed) as $dim) {
+            if ($dim === '') {
+                continue;
+            }
+            $maps[$dim] = $this->scanCoveringDimMap($campaignId, $utcFrom, $utcTo, $dim, $userTimezone);
+        }
+
+        $byKey = [];
+        $multi = count($dimensions) > 1;
+        foreach ($ids as $id) {
+            if (isset($excluded[$id])) {
+                $botParts = [];
+                foreach ($dimensions as $dim) {
+                    $botParts[] = CampaignStatsExpressions::normalizeGroupValue($maps[$dim][$id] ?? 'N/A');
+                }
+                $botKey = $multi ? implode("\x1f", $botParts) : ($botParts[0] ?? 'N/A');
+                $this->leanBots[$botKey] = ($this->leanBots[$botKey] ?? 0) + 1;
+                continue;
+            }
+            $keep = true;
+            foreach ($parentPath as $parent) {
+                $pDim = (string) ($parent['dimension'] ?? '');
+                $pVal = (string) ($parent['value'] ?? '');
+                if ($pDim === '') {
+                    continue;
+                }
+                if (!$this->coveringValueMatches($maps[$pDim][$id] ?? 'N/A', $pVal, $pDim)) {
+                    $keep = false;
+                    break;
+                }
+            }
+            if (!$keep) {
+                continue;
+            }
+            if ($filters->offerId !== null && (string) ($maps['offer'][$id] ?? 'N/A') !== (string) $filters->offerId) {
+                continue;
+            }
+            if ($filters->landingPageId !== null && (string) ($maps['landing'][$id] ?? 'N/A') !== (string) $filters->landingPageId) {
+                continue;
+            }
+            if ($filters->hasTokenFilter() && in_array((string) $filters->tokenParam, $filterKeys, true)) {
+                $tokenDim = (string) $filters->tokenParam;
+                if (!$this->coveringValueMatches($maps[$tokenDim][$id] ?? 'N/A', (string) $filters->tokenValue, $tokenDim)) {
+                    continue;
+                }
+            }
+            $keyParts = [];
+            $dimValues = [];
+            $nameParts = [];
+            foreach ($dimensions as $dim) {
+                $key = (string) ($maps[$dim][$id] ?? 'N/A');
+                $keyParts[] = $key;
+                $dimValues[] = ['dimension' => $dim, 'key' => $key, 'name' => $key];
+                $nameParts[] = $key;
+            }
+            $composite = $multi ? implode("\x1f", $keyParts) : $keyParts[0];
+            if (!isset($byKey[$composite])) {
+                $byKey[$composite] = [
+                    'group_key' => $composite,
+                    'group_label' => $multi ? implode(' › ', $nameParts) : null,
+                    'clicks' => 0,
+                    'lp_clicks' => 0,
+                    'direct_clicks' => 0,
+                    'conversions' => 0,
+                    'manual_cost' => 0.0,
+                    'fb_cost' => 0.0,
+                    'ga_cost' => 0.0,
+                    'revenue' => 0.0,
+                ];
+                if ($multi) {
+                    $byKey[$composite]['dim_values'] = $dimValues;
+                }
+            }
+            $byKey[$composite]['clicks']++;
+        }
+
+        return $byKey;
+    }
+
+    private function coveringValueMatches(string $actual, string $expected, string $dim): bool
+    {
+        $expected = trim($expected);
+        if ($dim === 'offer' || $dim === 'landing') {
+            if ($expected === '' || strcasecmp($expected, 'N/A') === 0) {
+                return $actual === 'N/A';
+            }
+
+            return $actual === (string) (int) $expected;
+        }
+        if ($expected === '' || strcasecmp($expected, 'N/A') === 0) {
+            return $actual === 'N/A';
+        }
+
+        return strcasecmp($actual, $expected) === 0 || $actual === $expected;
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function scanCoveringClickIds(int $campaignId, string $utcFrom, string $utcTo): array
+    {
+        $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
+        $sql = "SELECT cl.id FROM clicks cl{$force} WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?";
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return [];
+        }
+        $stmt->bind_param('iss', $campaignId, $utcFrom, $utcTo);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $ids = [];
+        while ($row = $result->fetch_row()) {
+            $ids[] = (int) $row[0];
+        }
+        $stmt->close();
+
+        return $ids;
+    }
+
+    /**
+     * @return array<int, true>
+     */
+    private function scanExcludedClickIdSet(int $campaignId, string $utcFrom, string $utcTo): array
+    {
+        if (!StatsExclusionFlag::columnExists($this->db, 'clicks')
+            || !$this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)
+        ) {
+            return [];
+        }
+        $force = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER);
+        if ($force === '') {
+            $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
+        }
+        $sql = "
+            SELECT cl.id
+            FROM clicks cl{$force}
+            WHERE cl.exclude_from_stats = 1 AND cl.ts >= ? AND cl.ts <= ? AND cl.campaign_id = ?
+        ";
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return [];
+        }
+        $stmt->bind_param('ssi', $utcFrom, $utcTo, $campaignId);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $ids = [];
+        while ($row = $result->fetch_row()) {
+            $ids[(int) $row[0]] = true;
+        }
+        $stmt->close();
+
+        return $ids;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function scanCoveringDimMap(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        string $dim,
+        string $userTimezone
+    ): array {
+        $unwrapped = CampaignStatsExpressions::unwrapDimensionKey($dim);
+        $parts = CampaignStatsExpressions::groupKeyParts($dim, CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone));
+        $usesJson = str_contains($parts['expr'], 'JSON_EXTRACT') || str_contains($parts['expr'], 'extra_json');
+        if ($usesJson) {
+            return $this->scanJsonTokenDimMap($campaignId, $utcFrom, $utcTo, $parts['expr']);
+        }
+
+        $select = 'cl.id';
+        $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
+        $coverLanding = false;
+        if ($unwrapped === 'offer') {
+            $select .= ', cl.offer_id AS dim_val';
+            $offerForce = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::CAMPAIGN_TS_OFFER);
+            if ($offerForce !== '') {
+                $force = $offerForce;
+            }
+        } elseif ($unwrapped === 'landing') {
+            $select .= ', cl.landing_page_id AS dim_val';
+            $cover = ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER);
+            if ($cover !== '') {
+                $force = $cover;
+                $coverLanding = true;
+            }
+        } elseif (in_array($unwrapped, ['date', 'hour', 'week', 'day_of_week'], true)) {
+            $select .= ', cl.ts AS dim_val';
+        } elseif (isset(CampaignStatsExpressions::BUILTIN_COLUMN_MAP[$unwrapped])) {
+            $col = CampaignStatsExpressions::BUILTIN_COLUMN_MAP[$unwrapped];
+            $select .= ', ' . $col . ' AS dim_val';
+            $index = $this->campaignTsCompositeIndexForDim($unwrapped);
+            if ($index !== null) {
+                $dimForce = ClicksIndexHints::forceIndex($this->db, $index);
+                if ($dimForce !== '') {
+                    $force = $dimForce;
+                }
+            }
+        } elseif ($unwrapped === 'ad_id' || $unwrapped === 'adset_id') {
+            $select .= ', cl.' . $unwrapped . ' AS dim_val';
+            $index = $this->campaignTsCompositeIndexForDim($unwrapped);
+            if ($index !== null) {
+                $dimForce = ClicksIndexHints::forceIndex($this->db, $index);
+                if ($dimForce !== '') {
+                    $force = $dimForce;
+                }
+            }
+        } elseif ($unwrapped === 'ad_name' || $unwrapped === 'adset_name') {
+            $col = $unwrapped === 'ad_name' ? 'cl.ad_name_value' : 'cl.adset_name_value';
+            $select .= ', ' . $col . ' AS dim_val';
+            $index = $this->campaignTsCompositeIndexForDim($unwrapped);
+            if ($index !== null) {
+                $dimForce = ClicksIndexHints::forceIndex($this->db, $index);
+                if ($dimForce !== '') {
+                    $force = $dimForce;
+                }
+            }
+        } else {
+            $select .= ', NULL AS dim_val';
+        }
+
+        $excl = $coverLanding && StatsExclusionFlag::columnExists($this->db, 'clicks')
+            ? ' AND cl.exclude_from_stats = 0'
+            : '';
+        $sql = "SELECT {$select} FROM clicks cl{$force} WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$excl}";
+        $stmt = $this->db->prepare($sql);
+        if ($stmt === false) {
+            return [];
+        }
+        $stmt->bind_param('iss', $campaignId, $utcFrom, $utcTo);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $map = [];
+        $tz = null;
+        if (in_array($unwrapped, ['date', 'hour', 'week', 'day_of_week'], true)) {
+            try {
+                $tz = new \DateTimeZone($userTimezone);
+            } catch (\Exception $e) {
+                $tz = new \DateTimeZone('UTC');
+            }
+        }
+        while ($row = $result->fetch_assoc()) {
+            $id = (int) ($row['id'] ?? 0);
+            if ($id < 1) {
+                continue;
+            }
+            $map[$id] = $this->coveringDimValue($unwrapped, $row['dim_val'] ?? null, $tz);
+        }
+        $stmt->close();
+
+        return $map;
+    }
+
+    private function coveringDimValue(string $dim, mixed $raw, ?\DateTimeZone $tz): string
+    {
+        if (in_array($dim, ['date', 'hour', 'week', 'day_of_week'], true)) {
+            try {
+                $utc = new \DateTimeImmutable((string) $raw, new \DateTimeZone('UTC'));
+                $local = $tz !== null ? $utc->setTimezone($tz) : $utc;
+            } catch (\Exception $e) {
+                return 'N/A';
+            }
+            if ($dim === 'date') {
+                return $local->format('Y-m-d');
+            }
+            if ($dim === 'hour') {
+                return (string) (int) $local->format('G');
+            }
+            if ($dim === 'day_of_week') {
+                return (string) (((int) $local->format('N')) - 1);
+            }
+            $monday = $local->modify('monday this week');
+
+            return $monday->format('Y-m-d');
+        }
+        if ($dim === 'offer' || $dim === 'landing') {
+            if ($raw === null || $raw === '' || (int) $raw < 1) {
+                return 'N/A';
+            }
+
+            return (string) (int) $raw;
+        }
+        $val = trim((string) ($raw ?? ''));
+
+        return $val === '' ? 'N/A' : $val;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function scanJsonTokenDimMap(int $campaignId, string $utcFrom, string $utcTo, string $groupExpr): array
+    {
+        $ids = $this->scanCoveringClickIds($campaignId, $utcFrom, $utcTo);
+        sort($ids, SORT_NUMERIC);
+        $map = [];
+        foreach (array_chunk($ids, 2000) as $chunk) {
+            $in = implode(',', $chunk);
+            $sql = "SELECT cl.id, {$groupExpr} AS group_key FROM clicks cl WHERE cl.id IN ({$in})";
+            $res = $this->db->query($sql);
+            if ($res === false) {
+                continue;
+            }
+            while ($row = $res->fetch_assoc()) {
+                $map[(int) $row['id']] = CampaignStatsExpressions::normalizeGroupValue((string) ($row['group_key'] ?? 'N/A'));
+            }
+            $res->free();
+        }
+
+        return $map;
+    }
+
+    /**
      * Fast raw breakdown: covering/index-only GROUP BY + COUNT(*), conversions in a second
      * pass. Avoids COUNT(DISTINCT), full conversions derived table, and fat extra_json reads.
      *
@@ -3051,6 +3941,17 @@ class CampaignStatsV2Service
         $groupExpr = $parts['expr'];
         $labelExpr = $parts['label_expr'];
         $force = $this->leanBreakdownForceIndex($groupBy, $parentPath);
+        if ($parentPath === [] && $filters->hasTokenFilter()) {
+            $filterIndex = $this->campaignTsCompositeIndexForDim(
+                CampaignStatsExpressions::unwrapDimensionKey((string) $filters->tokenParam)
+            );
+            if ($filterIndex !== null) {
+                $filterForce = ClicksIndexHints::forceIndex($this->db, $filterIndex);
+                if ($filterForce !== '') {
+                    $force = $filterForce;
+                }
+            }
+        }
         // Cover leads with exclude_from_stats — always equality-filter when forcing it.
         // Other indexes omit that column; COUNT stays index-only, then excluded buckets are subtracted.
         $includedSql = $this->leanIncludedExclusionSql($force, $campaignId, $utcFrom, $utcTo);
@@ -3089,7 +3990,29 @@ class CampaignStatsV2Service
         $usesJsonGroup = str_contains($groupExpr, 'JSON_EXTRACT') || str_contains($groupExpr, 'extra_json');
         $byKey = [];
         $usedJsonBatch = false;
+        $usedCoveringJoin = false;
         $this->leanBots = [];
+        $crossDimFilter = $filters->hasTokenFilter()
+            && CampaignStatsExpressions::unwrapDimensionKey((string) $filters->tokenParam) !== $dim;
+        $needsCoveringJoin = !$usesJsonGroup && !$coverDimMetrics && (
+            $parentPath !== []
+            || $crossDimFilter
+            || ($filters->offerId !== null && $dim !== 'offer')
+            || ($filters->landingPageId !== null && $dim !== 'landing')
+        );
+        if ($needsCoveringJoin) {
+            $byKey = $this->queryLeanCoveringBreakdownCounts(
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $userTimezone,
+                [$groupBy],
+                $parentPath,
+                $filters,
+                $filterKeys
+            );
+            $usedCoveringJoin = true;
+        }
         if ($usesJsonGroup && !$coverDimMetrics) {
             $jsonCounts = $this->queryLeanJsonBreakdownCounts(
                 $campaignId,
@@ -3112,8 +4035,8 @@ class CampaignStatsV2Service
             }
         }
 
-        $this->leanBots = $usedJsonBatch ? $this->leanBots : [];
-        if (!$usedJsonBatch) {
+        $this->leanBots = ($usedJsonBatch || $usedCoveringJoin) ? $this->leanBots : [];
+        if (!$usedJsonBatch && !$usedCoveringJoin) {
         if ($coverDimMetrics) {
             $sql = "
                 SELECT {$groupExpr} AS group_key
@@ -3174,7 +4097,7 @@ class CampaignStatsV2Service
         // Dim / campaign_ts COUNTs stay index-only. Subtract the excluded slice
         // instead of putting exclude_from_stats on an index that omits that column.
         // JSON PK fetch already skipped exclude_from_stats=1 rows.
-        if (!$usedJsonBatch && !$coverDimMetrics && $includedSql === '' && $byKey !== []) {
+        if (!$usedJsonBatch && !$usedCoveringJoin && !$coverDimMetrics && $includedSql === '' && $byKey !== []) {
             $this->subtractExcludedLeanBreakdownCounts(
                 $byKey,
                 $campaignId,
@@ -3307,40 +4230,13 @@ class CampaignStatsV2Service
         string $utcTo,
         string $userTimezone,
         string $dateFrom,
+        string $dateTo,
         CampaignStatsQueryFilters $filters,
         array $filterKeys
     ): array {
         $timezoneOffset = CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom);
-        $selectParts = [];
-        $groupParts = [];
-        $joinOffer = false;
-        $joinLp = false;
-        // Multi-dim flat often mixes token JSON + joins; skip FORCE INDEX (optimizer picks).
-        $force = '';
-        $includedSql = $this->leanIncludedExclusionSql($force, $campaignId, $utcFrom, $utcTo);
-        $this->leanBots = [];
-        foreach ($dimensions as $dim) {
-            if ($dim === 'offer') {
-                $joinOffer = true;
-            }
-            if ($dim === 'landing') {
-                $joinLp = true;
-            }
-        }
-
-        foreach ($dimensions as $i => $dim) {
-            $parts = CampaignStatsExpressions::groupKeyParts($dim, $timezoneOffset);
-            $selectParts[] = "{$parts['expr']} AS dim{$i}_key";
-            if ($parts['label_expr'] !== null) {
-                $selectParts[] = "{$parts['label_expr']} AS dim{$i}_label";
-                $groupParts[] = $parts['expr'];
-                $groupParts[] = $parts['label_expr'];
-            } else {
-                $selectParts[] = "NULL AS dim{$i}_label";
-                $groupParts[] = $parts['expr'];
-            }
-        }
-
+        $joinOffer = in_array('offer', $dimensions, true);
+        $joinLp = in_array('landing', $dimensions, true);
         $joinSql = '';
         if ($joinOffer) {
             $joinSql .= ' LEFT JOIN offers o ON o.id = cl.offer_id';
@@ -3348,82 +4244,20 @@ class CampaignStatsV2Service
         if ($joinLp) {
             $joinSql .= ' LEFT JOIN landing_pages lp ON lp.id = cl.landing_page_id';
         }
-
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $filterKeys, false);
-
-        $sql = '
-            SELECT ' . implode(",\n                       ", $selectParts) . ',
-                       COUNT(*) AS clicks,
-                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
-                       SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN 1 ELSE 0 END) AS direct_clicks,
-                       COALESCE(SUM(cl.cost), 0) AS manual_cost
-            FROM clicks cl' . $force . '
-            ' . $joinSql . '
-            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?' . $includedSql . $filterSql . '
-            GROUP BY ' . implode(', ', $groupParts);
-
-        $types = 'iss' . $filterTypes;
-        $params = array_merge([$campaignId, $utcFrom, $utcTo], $filterParams);
-        $stmt = $this->db->prepare($sql);
-        if ($stmt === false) {
-            return [];
-        }
-        $stmt->bind_param($types, ...$params);
-        $stmt->execute();
-        $result = $stmt->get_result();
-
-        $byKey = [];
-        while ($row = $result->fetch_assoc()) {
-            $dimValues = [];
-            $keyParts = [];
-            $nameParts = [];
-            foreach ($dimensions as $i => $dim) {
-                $key = (string)($row["dim{$i}_key"] ?? 'N/A');
-                $label = $row["dim{$i}_label"] ?? null;
-                if ($dim === 'day_of_week' && ctype_digit($key)) {
-                    $label = CampaignStatsExpressions::formatDayOfWeekLabel((int) $key);
-                } elseif ($dim === 'hour' && ctype_digit($key)) {
-                    $label = CampaignStatsExpressions::formatHourLabel((int) $key);
-                }
-                $display = ($label !== null && (string) $label !== '') ? (string) $label : $key;
-                $dimValues[] = [
-                    'dimension' => $dim,
-                    'key' => $key,
-                    'name' => $display,
-                ];
-                $keyParts[] = $key;
-                $nameParts[] = $display;
-            }
-            $composite = implode("\x1f", $keyParts);
-            $byKey[$composite] = [
-                'group_key' => $composite,
-                'group_label' => implode(' › ', $nameParts),
-                'dim_values' => $dimValues,
-                'clicks' => (int)($row['clicks'] ?? 0),
-                'lp_clicks' => (int)($row['lp_clicks'] ?? 0),
-                'direct_clicks' => (int)($row['direct_clicks'] ?? 0),
-                'conversions' => 0,
-                'manual_cost' => (float)($row['manual_cost'] ?? 0),
-                'fb_cost' => 0.0,
-                'ga_cost' => 0.0,
-                'revenue' => 0.0,
-            ];
-        }
-        $stmt->close();
-
-        if ($includedSql === '' && $byKey !== []) {
-            $this->subtractExcludedLeanFlatBreakdownCounts(
-                $byKey,
-                $dimensions,
-                $timezoneOffset,
-                $campaignId,
-                $utcFrom,
-                $utcTo,
-                $filterSql,
-                $filterTypes,
-                $filterParams
-            );
-        }
+        $this->leanBots = [];
+        // Multi-dim GROUP BY cannot stay index-only on a single ts composite.
+        // Covering id scans + PHP GROUP BY avoid fat second-column lookups.
+        $byKey = $this->queryLeanCoveringBreakdownCounts(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $userTimezone,
+            $dimensions,
+            [],
+            $filters,
+            $filterKeys
+        );
 
         $convSelect = [];
         $convGroup = [];
@@ -3433,18 +4267,23 @@ class CampaignStatsV2Service
             $convGroup[] = $parts['expr'];
         }
         [$convSelectSql, $convWhere] = $this->leanConversionSelect();
+        $cvTo = gmdate('Y-m-d H:i:s', strtotime($utcTo . ' UTC') + 14 * 86400);
+        $convForce = $this->conversionsTsForceIndex();
         $convSql = '
             SELECT ' . implode(",\n                       ", $convSelect) . ',
                    ' . $convSelectSql . '
-            FROM clicks cl' . $force . '
-            INNER JOIN conversions cv ON cv.click_id = cl.click_id
+            FROM conversions cv' . $convForce . '
+            INNER JOIN clicks cl ON cl.click_id = cv.click_id
             ' . $joinSql . '
-            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?' . $this->leanJoinExclusionSql() . $filterSql . '
+            WHERE cv.ts >= ? AND cv.ts <= ?
+              AND cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?' . $this->leanJoinExclusionSql() . $filterSql . '
               AND ' . $convWhere . '
             GROUP BY ' . implode(', ', $convGroup);
+        $convTypes = 'ssiss' . $filterTypes;
+        $convParams = array_merge([$utcFrom, $cvTo, $campaignId, $utcFrom, $utcTo], $filterParams);
         $convStmt = $this->db->prepare($convSql);
         if ($convStmt !== false) {
-            $convStmt->bind_param($types, ...$params);
+            $convStmt->bind_param($convTypes, ...$convParams);
             $convStmt->execute();
             $convRes = $convStmt->get_result();
             while ($row = $convRes->fetch_assoc()) {
@@ -3489,6 +4328,38 @@ class CampaignStatsV2Service
                 $byKey[$composite]['revenue'] = (float)($row['revenue'] ?? 0);
             }
             $convStmt->close();
+        }
+
+        if ($byKey !== []) {
+            $scopedTotals = $this->queryBreakdownShareTotals(
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $userTimezone,
+                $dateFrom,
+                $dateTo,
+                $filters,
+                [],
+                $timezoneOffset
+            );
+            if ($scopedTotals !== null) {
+                $visitorSum = 0;
+                foreach ($byKey as $row) {
+                    $visitorSum += (int) $row['clicks'];
+                }
+                if ($visitorSum > 0) {
+                    $lpTotal = (int) $scopedTotals['lp_clicks'];
+                    $directTotal = (int) $scopedTotals['direct_clicks'];
+                    $manualTotal = (float) $scopedTotals['manual_cost'];
+                    foreach ($byKey as &$row) {
+                        $share = $row['clicks'] / $visitorSum;
+                        $row['lp_clicks'] = (int) round($lpTotal * $share);
+                        $row['direct_clicks'] = (int) round($directTotal * $share);
+                        $row['manual_cost'] = round($manualTotal * $share, 4);
+                    }
+                    unset($row);
+                }
+            }
         }
 
         $rows = [];
@@ -3679,7 +4550,10 @@ class CampaignStatsV2Service
         string $utcTo,
         string $bucketExpr,
         string $bucketBindTypes,
-        array $bucketBindParams
+        array $bucketBindParams,
+        string $filterSql = '',
+        string $filterTypes = '',
+        array $filterParams = []
     ): array {
         if (!StatsExclusionFlag::columnExists($this->db, 'clicks')
             || !$this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)
@@ -3691,11 +4565,11 @@ class CampaignStatsV2Service
         $sql = "
             SELECT {$bucketExpr} AS bucket, COUNT(*) AS excluded
             FROM clicks cl{$force}
-            WHERE cl.exclude_from_stats = 1 AND cl.ts >= ? AND cl.ts <= ? AND cl.campaign_id = ?
+            WHERE cl.exclude_from_stats = 1 AND cl.ts >= ? AND cl.ts <= ? AND cl.campaign_id = ?{$filterSql}
             GROUP BY bucket
         ";
-        $types = $bucketBindTypes . 'ssi';
-        $params = array_merge($bucketBindParams, [$utcFrom, $utcTo, $campaignId]);
+        $types = $bucketBindTypes . 'ssi' . $filterTypes;
+        $params = array_merge($bucketBindParams, [$utcFrom, $utcTo, $campaignId], $filterParams);
         $stmt = $this->db->prepare($sql);
         if ($stmt === false) {
             return [];
@@ -4171,9 +5045,10 @@ class CampaignStatsV2Service
                 'ad_name' => 'idx_clicks_campaign_ts_ad_name_value',
                 'ad_id' => 'idx_clicks_campaign_ts_ad_id',
                 'adset_id' => 'idx_clicks_campaign_ts_adset_id',
-                'isp' => 'idx_clicks_campaign_isp',
-                'connection_type' => 'idx_clicks_campaign_connection_type',
-                'language' => 'idx_clicks_campaign_language',
+                'isp' => 'idx_clicks_campaign_ts_isp',
+                'connection_type' => 'idx_clicks_campaign_ts_connection_type',
+                'language' => 'idx_clicks_campaign_ts_language',
+                'ip' => 'idx_clicks_campaign_ts_ip',
                 'country' => 'idx_clicks_campaign_ts_country',
                 'region' => 'idx_clicks_campaign_ts_region',
                 'city' => 'idx_clicks_campaign_ts_city',
@@ -4186,18 +5061,17 @@ class CampaignStatsV2Service
                 'browser_version' => 'idx_clicks_campaign_ts_browser_version',
                 // Time dims: campaign_ts — COUNT(*) on ts expressions stays Using index.
                 // Never force shared cover for Hour L0 (walks all campaigns).
-                // ip / JSON tokens: no safe covering index (high cardinality / extra_json).
-                'date', 'hour', 'week', 'day_of_week', 'ip' => ClicksIndexHints::CAMPAIGN_TS,
+                // JSON tokens: no safe covering index (extra_json).
+                'date', 'hour', 'week', 'day_of_week' => ClicksIndexHints::CAMPAIGN_TS,
                 default => ClicksIndexHints::CAMPAIGN_TS,
             };
-            // JSON / time children under a tracker parent: force the parent ts-composite
-            // so the nest COUNT can filter country/device before extra_json lookups.
-            if ($parentPath !== [] && $index === ClicksIndexHints::CAMPAIGN_TS) {
+            // Nest under a tracker parent: force the parent ts-composite so the parent
+            // equality stays on the index. Child GROUP BY may still read the child column.
+            if ($parentPath !== []) {
                 $parentDim = CampaignStatsExpressions::unwrapDimensionKey(
                     (string) ($parentPath[count($parentPath) - 1]['dimension'] ?? '')
                 );
-                $parentIndex = $this->campaignTsCompositeIndexForDim($parentDim)
-                    ?? $this->campaignDimIndexForDim($parentDim);
+                $parentIndex = $this->campaignTsCompositeIndexForDim($parentDim);
                 if ($parentIndex !== null) {
                     $index = $parentIndex;
                 }
@@ -4339,6 +5213,16 @@ class CampaignStatsV2Service
                 continue;
             }
 
+            $builtin = CampaignStatsExpressions::builtinColumnFilterSql($dim, $value);
+            if ($builtin !== null) {
+                $sql .= $builtin[0];
+                $types .= $builtin[1];
+                foreach ($builtin[2] as $bound) {
+                    $params[] = $bound;
+                }
+                continue;
+            }
+
             $parts = CampaignStatsExpressions::groupKeyParts($dim, $offset);
             $sql .= ' AND (' . $parts['expr'] . ') = ?';
             $params[] = $value;
@@ -4365,15 +5249,17 @@ class CampaignStatsV2Service
         ReportingQueryCancel::throwIfAborted();
         $needsScopedCost = $this->campaignUsesIntegratedApiCost($campaign) && $filters->requiresScopedCost();
 
-        // Unfiltered: covering-index hour buckets (avoids COUNT DISTINCT + fat conversions derived join).
-        if (!$needsScopedCost && !$filters->hasActiveFilters()) {
+        // Lean hour buckets for unfiltered and filtered charts. Scoped cost joins on
+        // 100k visitor rows exceed max_statement_time.
+        if (!$needsScopedCost || $filters->hasActiveFilters()) {
             return $this->chartHourlyFastUnfiltered(
                 $campaignId,
                 $dateFrom,
                 $utcFrom,
                 $utcTo,
                 $userTimezone,
-                $campaign
+                $campaign,
+                $filters
             );
         }
 
@@ -4504,8 +5390,10 @@ class CampaignStatsV2Service
         string $utcFrom,
         string $utcTo,
         string $userTimezone,
-        ?array $campaign
+        ?array $campaign,
+        ?CampaignStatsQueryFilters $filters = null
     ): array {
+        $filters ??= new CampaignStatsQueryFilters();
         $byHour = array_fill(0, 24, ['visitors' => 0, 'clicks' => 0, 'conversions' => 0, 'revenue' => 0.0, 'cost' => 0.0]);
         $timezoneOffset = CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom);
         $useUtcHour = ($timezoneOffset === '+00:00' || strtoupper($userTimezone) === 'UTC');
@@ -4645,6 +5533,20 @@ class CampaignStatsV2Service
             }
         }
 
+        if ($filters->hasActiveFilters()) {
+            $byHour = $this->applyFiltersToHourlyChart(
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $filters,
+                $byHour,
+                $hourExpr,
+                $bucketBindTypes,
+                $bucketBindParams,
+                $force
+            );
+        }
+
         return $this->formatHourlyChartPayload($byHour);
     }
 
@@ -4702,7 +5604,7 @@ class CampaignStatsV2Service
         }
 
         $needsScopedCost = $this->campaignUsesIntegratedApiCost($campaign) && $filters->requiresScopedCost();
-        if (!$needsScopedCost && !$filters->hasActiveFilters()) {
+        if (!$needsScopedCost || $filters->hasActiveFilters()) {
             return $this->chartDailyFastUnfiltered(
                 $campaignId,
                 $dateFrom,
@@ -4710,7 +5612,8 @@ class CampaignStatsV2Service
                 $utcFrom,
                 $utcTo,
                 $userTimezone,
-                $campaign
+                $campaign,
+                $filters
             );
         }
 
@@ -4860,8 +5763,10 @@ class CampaignStatsV2Service
         string $utcFrom,
         string $utcTo,
         string $userTimezone,
-        ?array $campaign
+        ?array $campaign,
+        ?CampaignStatsQueryFilters $filters = null
     ): array {
+        $filters ??= new CampaignStatsQueryFilters();
         $timezoneOffset = CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom);
         $useUtcDay = ($timezoneOffset === '+00:00' || strtoupper($userTimezone) === 'UTC'
             || Formatter::canUseUtcSummaryDateRange($dateFrom, $dateTo, $utcFrom, $utcTo));
@@ -5020,7 +5925,231 @@ class CampaignStatsV2Service
             );
         }
 
+        if ($filters->hasActiveFilters()) {
+            $filled = $this->applyFiltersToDailyChart(
+                $campaignId,
+                $utcFrom,
+                $utcTo,
+                $filters,
+                $filled,
+                $dayExpr,
+                $caseBindTypes,
+                $caseBindParams
+            );
+        }
+
         return ['labels' => $filled['labels'], 'datasets' => $filled['datasets'], 'granularity' => 'day'];
+    }
+
+    /**
+     * Re-scale an unfiltered hourly chart to a token/offer/landing filter.
+     *
+     * @param array<int, array{visitors: int, clicks: int, conversions: int, revenue: float, cost: float}> $byHour
+     * @param list<mixed> $bucketBindParams
+     * @return array<int, array{visitors: int, clicks: int, conversions: int, revenue: float, cost: float}>
+     */
+    private function applyFiltersToHourlyChart(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        CampaignStatsQueryFilters $filters,
+        array $byHour,
+        string $hourExpr,
+        string $bucketBindTypes,
+        array $bucketBindParams,
+        string $force
+    ): array {
+        $this->activeFilterKeys = $this->filterableKeys($campaignId, substr($utcFrom, 0, 10), substr($utcTo, 0, 10), 'UTC');
+        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $this->activeFilterKeys, false);
+        $countForce = $this->leanScopedCountForce($filters, []);
+        if ($countForce !== '') {
+            $force = $countForce;
+        }
+        $sql = "
+            SELECT {$hourExpr} AS hour, COUNT(*) AS visitors
+            FROM clicks cl{$force}
+            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$filterSql}
+            GROUP BY hour
+        ";
+        $types = $bucketBindTypes . 'iss' . $filterTypes;
+        $params = array_merge($bucketBindParams, [$campaignId, $utcFrom, $utcTo], $filterParams);
+        $stmt = $this->db->prepare($sql);
+        $filteredVis = array_fill(0, 24, 0);
+        if ($stmt !== false) {
+            $stmt->bind_param($types, ...$params);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            while ($row = $result->fetch_assoc()) {
+                $hour = (int) ($row['hour'] ?? -1);
+                if ($hour >= 0 && $hour <= 23) {
+                    $filteredVis[$hour] = (int) ($row['visitors'] ?? 0);
+                }
+            }
+            $stmt->close();
+        }
+        foreach ($this->queryExcludedChartBucketCounts(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $hourExpr,
+            $bucketBindTypes,
+            $bucketBindParams,
+            $filterSql,
+            $filterTypes,
+            $filterParams
+        ) as $hourKey => $excluded) {
+            $hour = (int) $hourKey;
+            if ($hour >= 0 && $hour <= 23) {
+                $filteredVis[$hour] = max(0, $filteredVis[$hour] - $excluded);
+            }
+        }
+        for ($h = 0; $h < 24; $h++) {
+            $all = (int) $byHour[$h]['visitors'];
+            $share = $all > 0 ? ($filteredVis[$h] / $all) : 0.0;
+            $byHour[$h]['visitors'] = $filteredVis[$h];
+            $byHour[$h]['clicks'] = (int) round(((int) $byHour[$h]['clicks']) * $share);
+            $byHour[$h]['cost'] = round(((float) $byHour[$h]['cost']) * $share, 4);
+            $byHour[$h]['conversions'] = 0;
+            $byHour[$h]['revenue'] = 0.0;
+        }
+        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        $convForce = $this->conversionsTsForceIndex();
+        $joinExcl = $this->leanJoinExclusionSql();
+        [$convFilterSql, $convFilterTypes, $convFilterParams] = $filters->clickFilterSql($this->db, 'cl', $this->activeFilterKeys);
+        $convSql = "
+            SELECT {$hourExpr} AS hour,
+                   COUNT(*) AS conversions,
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
+            FROM conversions cv{$convForce}
+            INNER JOIN clicks cl ON cl.click_id = cv.click_id
+            WHERE cv.ts >= ? AND cv.ts <= ?
+              AND cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$joinExcl}{$convFilterSql}
+              AND {$convWhere}
+            GROUP BY hour
+        ";
+        $convTypes = $bucketBindTypes . 'ssiss' . $convFilterTypes;
+        $convParams = array_merge($bucketBindParams, [$utcFrom, $utcTo, $campaignId, $utcFrom, $utcTo], $convFilterParams);
+        $convStmt = $this->db->prepare($convSql);
+        if ($convStmt !== false) {
+            $convStmt->bind_param($convTypes, ...$convParams);
+            $convStmt->execute();
+            $convRes = $convStmt->get_result();
+            while ($row = $convRes->fetch_assoc()) {
+                $hour = (int) ($row['hour'] ?? -1);
+                if ($hour >= 0 && $hour <= 23) {
+                    $byHour[$hour]['conversions'] = (int) ($row['conversions'] ?? 0);
+                    $byHour[$hour]['revenue'] = (float) ($row['revenue'] ?? 0);
+                }
+            }
+            $convStmt->close();
+        }
+
+        return $byHour;
+    }
+
+    /**
+     * Re-scale an unfiltered daily chart to a token/offer/landing filter.
+     *
+     * @param array{labels: list<string>, datasets: array<string, list<float|int>>} $filled
+     * @param list<mixed> $caseBindParams
+     * @return array{labels: list<string>, datasets: array<string, list<float|int>>}
+     */
+    private function applyFiltersToDailyChart(
+        int $campaignId,
+        string $utcFrom,
+        string $utcTo,
+        CampaignStatsQueryFilters $filters,
+        array $filled,
+        string $dayExpr,
+        string $caseBindTypes,
+        array $caseBindParams
+    ): array {
+        $this->activeFilterKeys = $this->filterableKeys($campaignId, substr($utcFrom, 0, 10), substr($utcTo, 0, 10), 'UTC');
+        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $this->activeFilterKeys, false);
+        $force = $this->leanScopedCountForce($filters, []);
+        $sql = "
+            SELECT {$dayExpr} AS day, COUNT(*) AS visitors
+            FROM clicks cl{$force}
+            WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$filterSql}
+            GROUP BY day
+        ";
+        $types = $caseBindTypes . 'iss' . $filterTypes;
+        $params = array_merge($caseBindParams, [$campaignId, $utcFrom, $utcTo], $filterParams);
+        $stmt = $this->db->prepare($sql);
+        $filteredVis = [];
+        if ($stmt !== false) {
+            $stmt->bind_param($types, ...$params);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            while ($row = $result->fetch_assoc()) {
+                $day = (string) ($row['day'] ?? '');
+                if ($day !== '') {
+                    $filteredVis[$day] = (int) ($row['visitors'] ?? 0);
+                }
+            }
+            $stmt->close();
+        }
+        foreach ($this->queryExcludedChartBucketCounts(
+            $campaignId,
+            $utcFrom,
+            $utcTo,
+            $dayExpr,
+            $caseBindTypes,
+            $caseBindParams,
+            $filterSql,
+            $filterTypes,
+            $filterParams
+        ) as $day => $excluded) {
+            if (isset($filteredVis[$day])) {
+                $filteredVis[$day] = max(0, $filteredVis[$day] - $excluded);
+            }
+        }
+        $convByDay = [];
+        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        $convForce = $this->conversionsTsForceIndex();
+        $joinExcl = $this->leanJoinExclusionSql();
+        [$convFilterSql, $convFilterTypes, $convFilterParams] = $filters->clickFilterSql($this->db, 'cl', $this->activeFilterKeys);
+        $convSql = "
+            SELECT {$dayExpr} AS day,
+                   COUNT(*) AS conversions,
+                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
+            FROM conversions cv{$convForce}
+            INNER JOIN clicks cl ON cl.click_id = cv.click_id
+            WHERE cv.ts >= ? AND cv.ts <= ?
+              AND cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$joinExcl}{$convFilterSql}
+              AND {$convWhere}
+            GROUP BY day
+        ";
+        $convTypes = $caseBindTypes . 'ssiss' . $convFilterTypes;
+        $convParams = array_merge($caseBindParams, [$utcFrom, $utcTo, $campaignId, $utcFrom, $utcTo], $convFilterParams);
+        $convStmt = $this->db->prepare($convSql);
+        if ($convStmt !== false) {
+            $convStmt->bind_param($convTypes, ...$convParams);
+            $convStmt->execute();
+            $convRes = $convStmt->get_result();
+            while ($row = $convRes->fetch_assoc()) {
+                $day = (string) ($row['day'] ?? '');
+                if ($day !== '') {
+                    $convByDay[$day] = [
+                        'conversions' => (int) ($row['conversions'] ?? 0),
+                        'revenue' => (float) ($row['revenue'] ?? 0),
+                    ];
+                }
+            }
+            $convStmt->close();
+        }
+        foreach ($filled['labels'] as $i => $day) {
+            $all = (int) ($filled['datasets']['visitors'][$i] ?? 0);
+            $filt = (int) ($filteredVis[$day] ?? 0);
+            $share = $all > 0 ? ($filt / $all) : 0.0;
+            $filled['datasets']['visitors'][$i] = $filt;
+            $filled['datasets']['clicks'][$i] = (int) round(((int) ($filled['datasets']['clicks'][$i] ?? 0)) * $share);
+            $filled['datasets']['cost'][$i] = round(((float) ($filled['datasets']['cost'][$i] ?? 0)) * $share, 4);
+            $filled['datasets']['conversions'][$i] = (int) ($convByDay[$day]['conversions'] ?? 0);
+            $filled['datasets']['revenue'][$i] = (float) ($convByDay[$day]['revenue'] ?? 0);
+        }
+
+        return $filled;
     }
 
     /**

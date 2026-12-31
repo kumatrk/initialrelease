@@ -97,19 +97,19 @@ final class VisitorLogQueryService
             $where[] = 'cl.lp_click = 1';
         }
 
-        $useExclude = false;
         $hasExcludeCol = StatsExclusionFlag::columnExists($this->db);
+        $cover = ClicksIndexHints::multiCampaignCoverForce($this->db);
+        // exclude_from_stats and lp_click live on cover, not idx_campaign_ts.
+        // Putting either predicate on campaign_ts fat-reads ~100k rows and hits
+        // max_statement_time (Visitor Log default exclude-on, Clicked, Email Opt-ins).
+        $needsCoverCols = $clickedOnly || ($excludeFb && $hasExcludeCol);
         if ($excludeFb && $hasExcludeCol) {
-            // Single-campaign: only add exclude when the window has bots (keeps campaign_ts lean).
-            // Account-wide + cover: always equality-filter exclude — omit → full index scan.
-            $useExclude = $campaignId > 0
-                ? $this->rangeHasExcludedClicks($utcFrom, $utcTo, $campaignId)
-                : true;
-            if ($useExclude) {
-                $where[] = 'cl.exclude_from_stats = 0';
-            }
+            $where[] = 'cl.exclude_from_stats = 0';
         } elseif ($excludeFb) {
             $where[] = CampaignStatsExpressions::excludeInvalidClickWhere('cl');
+        } elseif ($needsCoverCols && $cover !== '' && $hasExcludeCol) {
+            // Cover leads with exclude_from_stats — equality/IN is required.
+            $where[] = 'cl.exclude_from_stats IN (0, 1)';
         }
 
         try {
@@ -121,13 +121,14 @@ final class VisitorLogQueryService
             // ignore if migration not applied
         }
 
-        // One campaign → campaign_ts. Account-wide → shared cover (with exclude equality above).
-        if ($campaignId > 0) {
+        // Unfiltered single-campaign stays on campaign_ts. Exclude / lp_click need cover.
+        // Account-wide always uses cover with exclude equality.
+        if ($campaignId > 0 && !($needsCoverCols && $cover !== '')) {
             $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
         } else {
-            $force = ClicksIndexHints::multiCampaignCoverForce($this->db);
+            $force = $cover !== '' ? $cover : ClicksIndexHints::forceIndex($this->db, 'idx_clicks_ts');
             if ($force === '') {
-                $force = ClicksIndexHints::forceIndex($this->db, 'idx_clicks_ts');
+                $force = ClicksIndexHints::singleCampaignRangeForce($this->db);
             }
         }
 
@@ -324,9 +325,12 @@ final class VisitorLogQueryService
 
     private function rangeHasExcludedClicks(string $utcFrom, string $utcTo, int $campaignId): bool
     {
-        $force = $campaignId > 0
-            ? ClicksIndexHints::singleCampaignRangeForce($this->db)
-            : ClicksIndexHints::multiCampaignCoverForce($this->db);
+        $cover = ClicksIndexHints::multiCampaignCoverForce($this->db);
+        $force = $cover !== ''
+            ? $cover
+            : ($campaignId > 0
+                ? ClicksIndexHints::singleCampaignRangeForce($this->db)
+                : ClicksIndexHints::forceIndex($this->db, 'idx_clicks_ts'));
         $sql = "SELECT 1 FROM clicks cl{$force}
                 WHERE cl.exclude_from_stats = 1 AND cl.ts >= ? AND cl.ts <= ?";
         $types = 'ss';

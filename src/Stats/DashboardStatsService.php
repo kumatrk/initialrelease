@@ -9,6 +9,8 @@ use SimpleKuma\Database\ClicksTableResolver;
 use SimpleKuma\Database\SchemaProbe;
 use SimpleKuma\Facebook\FacebookCostAggregator;
 use SimpleKuma\GoogleAds\GoogleAdsCostAggregator;
+use SimpleKuma\Tracking\ConversionRevenue;
+use SimpleKuma\Tracking\ConversionStatsClassifier;
 use SimpleKuma\Utils\Formatter;
 
 /**
@@ -521,60 +523,130 @@ final class DashboardStatsService
 
     /**
      * Auto-detect traffic source breakdown without per-source FB cost N+1 (manual cost only).
+     * COUNT/SUM stay on the campaign+ts+source cover; conversions come from a conversions-first
+     * GROUP BY. The old COUNT(DISTINCT) + conversionsAggJoin path trips max_statement_time on 100k.
      *
      * @param list<array<string, mixed>> $pageRows
      */
     private function attachAutoDetectTrafficSourceStats(array &$pageRows, string $utcFrom, string $utcTo): void
     {
+        $clicksTable = $this->clicksTable();
+        $cover = 'idx_clicks_campaign_ts_traffic_source_cover';
+        $canCover = $clicksTable === 'clicks' && ClicksIndexHints::indexExists($this->db, $cover);
+        $force = $canCover ? ClicksIndexHints::forceIndex($this->db, $cover) : '';
+
         foreach ($pageRows as &$camp) {
             $isAutoDetect = empty($camp['traffic_source_id']) || (int)$camp['traffic_source_id'] === 0;
             if (!$isAutoDetect) {
                 continue;
             }
             $campaignId = (int)$camp['id'];
+            if (!$canCover) {
+                // Missing cover: skip per-source rows rather than fat-scan idx_campaign_ts.
+                $camp['traffic_source_stats'] = [];
+                continue;
+            }
+
             $stmt = $this->db->prepare("
                 SELECT
                     cl.traffic_source_id,
-                    ts.name AS traffic_source_name,
-                    COUNT(DISTINCT cl.id) AS views,
-                    COUNT(DISTINCT CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN cl.id END) AS lp_clicks,
-                    COUNT(DISTINCT CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN cl.id END) AS direct_clicks,
-                    " . CampaignStatsExpressions::conversionsCountExpr('cl', 'ts') . " AS conversions,
-                    COALESCE(SUM(cl.cost), 0) AS manual_cost,
-                    COALESCE(SUM(conv.revenue_sum), 0) AS revenue
-                FROM " . $this->clicksTable() . " cl
-                LEFT JOIN traffic_sources ts ON cl.traffic_source_id = ts.id
-                " . CampaignStatsExpressions::conversionsAggJoin('cl', $this->clicksTable(), true, $this->db) . "
+                    COUNT(*) AS views,
+                    SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NOT NULL THEN 1 ELSE 0 END) AS lp_clicks,
+                    SUM(CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN 1 ELSE 0 END) AS direct_clicks,
+                    COALESCE(SUM(cl.cost), 0) AS manual_cost
+                FROM {$clicksTable} cl{$force}
                 WHERE cl.campaign_id = ?
                   AND cl.ts >= ? AND cl.ts <= ?
                   AND cl.traffic_source_id IS NOT NULL
-                GROUP BY cl.traffic_source_id, ts.name
-                ORDER BY ts.name ASC
+                GROUP BY cl.traffic_source_id
             ");
             if ($stmt === false) {
                 $camp['traffic_source_stats'] = [];
                 continue;
             }
-            $types = 'iss';
-            $params = [$campaignId, $utcFrom, $utcTo];
-            [$types, $params] = CampaignStatsExpressions::mergeConversionsAggJoinBinds(
-                $campaignId,
-                $utcFrom,
-                $utcTo,
-                $types,
-                $params
-            );
-            $stmt->bind_param($types, ...$params);
+            $stmt->bind_param('iss', $campaignId, $utcFrom, $utcTo);
             $stmt->execute();
-            $tsStats = $stmt->get_result()->fetch_all(MYSQLI_ASSOC) ?: [];
+            $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC) ?: [];
             $stmt->close();
 
-            foreach ($tsStats as &$tsStat) {
-                // Manual only — avoids getAggregatedCost N+1 on the campaign page
-                $tsStat['cost'] = (float)($tsStat['manual_cost'] ?? 0);
+            $byId = [];
+            foreach ($rows as $row) {
+                $id = (int)($row['traffic_source_id'] ?? 0);
+                if ($id <= 0) {
+                    continue;
+                }
+                $byId[$id] = [
+                    'traffic_source_id' => $id,
+                    'traffic_source_name' => 'Unknown',
+                    'views' => (int)($row['views'] ?? 0),
+                    'lp_clicks' => (int)($row['lp_clicks'] ?? 0),
+                    'direct_clicks' => (int)($row['direct_clicks'] ?? 0),
+                    'conversions' => 0,
+                    'manual_cost' => (float)($row['manual_cost'] ?? 0),
+                    'cost' => (float)($row['manual_cost'] ?? 0),
+                    'revenue' => 0.0,
+                ];
             }
-            unset($tsStat);
 
+            if ($byId !== []) {
+                $ids = array_keys($byId);
+                $placeholders = implode(',', array_fill(0, count($ids), '?'));
+                $nameStmt = $this->db->prepare("SELECT id, name FROM traffic_sources WHERE id IN ({$placeholders})");
+                if ($nameStmt !== false) {
+                    $nameStmt->bind_param(str_repeat('i', count($ids)), ...$ids);
+                    $nameStmt->execute();
+                    $nameRes = $nameStmt->get_result();
+                    while ($nameRow = $nameRes->fetch_assoc()) {
+                        $nid = (int)$nameRow['id'];
+                        if (isset($byId[$nid])) {
+                            $byId[$nid]['traffic_source_name'] = (string)($nameRow['name'] ?? 'Unknown');
+                        }
+                    }
+                    $nameStmt->close();
+                }
+
+                $convCase = ConversionStatsClassifier::conversionCountCaseSql('cv.event_key', $this->db);
+                $revCase = ConversionStatsClassifier::conversionRevenueCaseSql(
+                    'cv.event_key',
+                    ConversionRevenue::amountSql($this->db, 'cv'),
+                    $this->db
+                );
+                $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+                $cvTo = gmdate('Y-m-d H:i:s', strtotime($utcTo . ' UTC') + 14 * 86400);
+                $convStmt = $this->db->prepare("
+                    SELECT
+                        cl.traffic_source_id,
+                        COALESCE(SUM({$convCase}), 0) AS conversions,
+                        COALESCE(SUM({$revCase}), 0) AS revenue
+                    FROM conversions cv
+                    INNER JOIN {$clicksTable} cl ON cl.click_id = cv.click_id
+                    WHERE cv.ts >= ? AND cv.ts <= ?
+                      AND cl.campaign_id = ?
+                      AND cl.ts >= ? AND cl.ts <= ?
+                      AND cl.traffic_source_id IS NOT NULL
+                      AND {$convWhere}
+                    GROUP BY cl.traffic_source_id
+                ");
+                if ($convStmt !== false) {
+                    $convStmt->bind_param('ssiss', $utcFrom, $cvTo, $campaignId, $utcFrom, $utcTo);
+                    $convStmt->execute();
+                    $convRes = $convStmt->get_result();
+                    while ($convRow = $convRes->fetch_assoc()) {
+                        $cid = (int)($convRow['traffic_source_id'] ?? 0);
+                        if (!isset($byId[$cid])) {
+                            continue;
+                        }
+                        $byId[$cid]['conversions'] = (int)($convRow['conversions'] ?? 0);
+                        $byId[$cid]['revenue'] = (float)($convRow['revenue'] ?? 0);
+                    }
+                    $convStmt->close();
+                }
+            }
+
+            $tsStats = array_values($byId);
+            usort($tsStats, static function (array $a, array $b): int {
+                return strcmp((string)$a['traffic_source_name'], (string)$b['traffic_source_name']);
+            });
             $camp['traffic_source_stats'] = $tsStats;
         }
         unset($camp);

@@ -1,3 +1,32 @@
+# Simple Kuma Tracker Version 1.1.5.61
+
+## Changes in 1.1.5.61
+
+### Campaign Stats Breakdown timeouts
+- Campaign Stats KPI cards could load while Breakdown by **Connection Type**, **ISP**, or **Browser Language** failed with “Couldn't load this report”
+- Cause: lean Breakdown still forced older campaign+dimension indexes that omit `ts`, so a date-range COUNT walked every historical click for the campaign
+- **Migration 119** adds additive `idx_clicks_campaign_ts_{isp,connection_type,language}` covering indexes. Breakdown forces those indexes and falls back to `idx_campaign_ts` if an index is not present yet
+- **Migration 120** adds `idx_clicks_campaign_ts_ip` so IP Breakdown stays on the selected window
+- Nested expand, multi-dimension flat tables, and token / offer / landing filters stay on covering `SELECT id, dim` scans plus PHP grouping, then conversions-first totals
+- Hybrid Last 7 / Last 30 KPI edges in a non-UTC timezone stay on lean COUNT(*) and conversions-first
+- Unfiltered KPI, chart, Dashboard, and campaign list stay summary-first
+- KPI meaning is unchanged. Update Now does not rewrite historical click, conversion, cost, or summary rows
+
+### Other reporting surfaces
+- Visitor Log default exclude-on and Clicked filters stay on the stats cover when those columns are required
+- Email Opt-ins Last 7 visitor / cost windows stay on the stats cover
+- Dashboard auto-detect traffic-source rows use **migration 121** `idx_clicks_campaign_ts_traffic_source_cover` plus conversions-first. If that index is missing, Dashboard omits the per-source rows
+- Old Campaign Stats bookmarks (`campaign-stats-legacy`) redirect to the current Campaign Stats page
+
+### Upgrade notes
+- **Migrations 119, 120, and 121** (additive indexes only). Update Now / replace zip
+- Update Now may spend extra time building indexes once on large `clicks` tables. Reporting still works if an index is not present yet (falls back, may be slower until the index exists)
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged (**no Deploy Worker** required)
+- Existing 1.1.5.54 through 1.1.5.60 installs can Update Now immediately
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.60
 
 ## Changes in 1.1.5.60

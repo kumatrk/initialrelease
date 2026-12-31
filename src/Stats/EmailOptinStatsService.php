@@ -381,11 +381,15 @@ final class EmailOptinStatsService
 
     private function rangeForce(?int $campaignId): string
     {
-        if ($campaignId !== null && $campaignId > 0) {
-            return ClicksIndexHints::singleCampaignRangeForce($this->db);
+        unset($campaignId);
+        // Raw windows SUM(cost) and skip excluded clicks. Those columns live on
+        // cover; SUM(cost) / exclude on idx_campaign_ts fat-reads ~100k rows.
+        $cover = ClicksIndexHints::multiCampaignCoverForce($this->db);
+        if ($cover !== '') {
+            return $cover;
         }
 
-        return ClicksIndexHints::multiCampaignCoverForce($this->db);
+        return ClicksIndexHints::singleCampaignRangeForce($this->db);
     }
 
     /** Shared cover leads with exclude_from_stats — equality required or MariaDB full-scans. */

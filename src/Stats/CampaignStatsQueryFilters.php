@@ -101,10 +101,23 @@ final class CampaignStatsQueryFilters
         }
 
         if ($this->hasTokenFilter() && in_array($this->tokenParam, $allowedTokenKeys, true)) {
-            $parts = CampaignStatsExpressions::groupKeyParts((string)$this->tokenParam);
-            $sql .= " AND ({$parts['expr']}) = ?";
-            $types .= 's';
-            $params[] = trim((string)$this->tokenValue);
+            $builtin = CampaignStatsExpressions::builtinColumnFilterSql(
+                (string) $this->tokenParam,
+                (string) $this->tokenValue,
+                $clAlias
+            );
+            if ($builtin !== null) {
+                $sql .= $builtin[0];
+                $types .= $builtin[1];
+                foreach ($builtin[2] as $bound) {
+                    $params[] = $bound;
+                }
+            } else {
+                $parts = CampaignStatsExpressions::groupKeyParts((string)$this->tokenParam);
+                $sql .= " AND ({$parts['expr']}) = ?";
+                $types .= 's';
+                $params[] = trim((string)$this->tokenValue);
+            }
         }
 
         // Account-wide hide-from-stats IPs (FB approval already handled via validClickCase)
