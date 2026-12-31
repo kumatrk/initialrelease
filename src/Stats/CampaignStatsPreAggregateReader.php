@@ -278,6 +278,62 @@ final class CampaignStatsPreAggregateReader
     }
 
     /**
+     * Stored bots per summary date for the table queryBreakdownRows() reads.
+     * Covers the whole campaign (every value of the token), so callers can
+     * compare it with all excluded clicks of that day.
+     *
+     * @param int|list<int> $campaignId
+     * @param list<array{dimension: string, value: string}> $parentPath
+     * @return array<string, int>|null
+     */
+    public function queryStoredBotsByDay(
+        int|array $campaignId,
+        string $groupBy,
+        string $dateFrom,
+        string $dateTo,
+        array $parentPath = []
+    ): ?array {
+        $ids = $this->normalizeCampaignIds($campaignId);
+        if ($ids === []) {
+            return [];
+        }
+        $table = 'clicks_daily_summary';
+        $tokenDim = null;
+        if ($this->isTokenHourlyNest($groupBy, $parentPath)) {
+            $table = 'clicks_stats_by_token_hourly';
+            $tokenDim = $groupBy === 'hour' ? (string) $parentPath[0]['dimension'] : $groupBy;
+        } elseif ($this->isTokenDimensionKey($groupBy) && !($groupBy === 'campaign' && count($ids) > 1)) {
+            $table = 'clicks_stats_by_token_daily';
+            $tokenDim = $groupBy;
+        }
+        if (!SchemaProbe::tableExists($this->db, $table) || !SchemaProbe::columnExists($this->db, $table, 'bot_clicks')) {
+            return null;
+        }
+        $extra = $tokenDim !== null ? ' AND s.token_param = ?' : '';
+        $extraTypes = $tokenDim !== null ? 's' : '';
+        $extraParams = $tokenDim !== null ? [CampaignStatsExpressions::unwrapDimensionKey($tokenDim)] : [];
+
+        [$where, $types, $params] = $this->summaryWhere($ids, $dateFrom, $dateTo, new CampaignStatsQueryFilters());
+        $stmt = $this->db->prepare(
+            "SELECT s.summary_date AS d, COALESCE(SUM(s.bot_clicks), 0) AS b
+             FROM {$table} s WHERE {$where}{$extra} GROUP BY s.summary_date"
+        );
+        if ($stmt === false) {
+            return null;
+        }
+        $stmt->bind_param($types . $extraTypes, ...array_merge($params, $extraParams));
+        $stmt->execute();
+        $res = $stmt->get_result();
+        $out = [];
+        while ($row = $res->fetch_assoc()) {
+            $out[(string) $row['d']] = (int) $row['b'];
+        }
+        $stmt->close();
+
+        return $out;
+    }
+
+    /**
      * @param int|list<int> $campaignId
      * @return list<array{day: string, visitors: int, lp_clicks: int, conversions: int, manual_cost: float, revenue: float}>
      */

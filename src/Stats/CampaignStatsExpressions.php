@@ -218,11 +218,11 @@ class CampaignStatsExpressions
         $facebookUa = self::FACEBOOK_CRAWLER_UA_FRAGMENT;
         $metaAdsUa = self::META_EXTERNAL_ADS_UA_FRAGMENT;
 
-        // Align with DailySummaryUpdater::isBotClick: included soft-classified clicks stay Visitors.
+        // The persisted flag decides: included clicks (soft-classified or promoted
+        // by a conversion) stay Visitors and are never counted twice.
         if ($usePersistedFlag) {
             return "COUNT(DISTINCT CASE
                 WHEN {$clAlias}.exclude_from_stats = 1
-                     OR {$clAlias}.ua LIKE '%{$facebookUa}%' OR {$clAlias}.ua LIKE '%{$metaAdsUa}%'
                 THEN {$clAlias}.id
                 ELSE NULL
             END)";
@@ -568,25 +568,8 @@ class CampaignStatsExpressions
                 ];
             }
 
-            if (str_starts_with($groupBy, self::CUSTOM_TOKEN_PREFIX)) {
-                $customScalar = "'\$.custom_tokens.{$param}'";
-                $customValue = "'\$.custom_tokens.{$param}.value'";
-                $tsPath = "'\$.traffic_source_tokens.{$param}'";
-
-                return [
-                    'expr' => "COALESCE("
-                        . "NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(cl.extra_json, {$customScalar}))), ''), "
-                        . "NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(cl.extra_json, {$customValue}))), ''), "
-                        . "NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(cl.extra_json, {$tsPath}))), ''), "
-                        . "'N/A')",
-                    'label_expr' => null,
-                ];
-            }
-
-            $jsonPath = "'\$.traffic_source_tokens.{$param}'";
-
             return [
-                'expr' => "COALESCE(NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(cl.extra_json, {$jsonPath}))), ''), 'N/A')",
+                'expr' => self::jsonTokenExpr($param, str_starts_with($groupBy, self::CUSTOM_TOKEN_PREFIX)),
                 'label_expr' => null,
             ];
         }
@@ -629,12 +612,32 @@ class CampaignStatsExpressions
             ];
         }
 
-        $jsonPath = "'\$.traffic_source_tokens.{$param}'";
-
         return [
-            'expr' => "COALESCE(NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(cl.extra_json, {$jsonPath}))), ''), 'N/A')",
+            'expr' => self::jsonTokenExpr($param),
             'label_expr' => null,
         ];
+    }
+
+    /**
+     * Token value from either JSON bag, matching what DailySummaryUpdater stores
+     * in the token aggregates. Custom tokens are saved as {name, value}.
+     *
+     * @param string $param already passed through sanitizeJsonTokenParam()
+     */
+    public static function jsonTokenExpr(string $param, bool $customFirst = false): string
+    {
+        $read = static fn (string $path): string => "NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(cl.extra_json, '\$.{$path}'))), '')";
+        // MySQL rejects unquoted path keys with hyphens or a leading digit.
+        $key = preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $param) ? $param : "\"{$param}\"";
+        $ts = $read("traffic_source_tokens.{$key}");
+        $custom = "CASE WHEN cl.extra_json LIKE '%\"{$param}\"%' THEN COALESCE("
+            . $read("custom_tokens.{$key}.value") . ', '
+            . "CASE WHEN JSON_TYPE(JSON_EXTRACT(cl.extra_json, '\$.custom_tokens.{$key}')) NOT IN ('OBJECT', 'NULL') THEN "
+            . $read("custom_tokens.{$key}") . ' END) END';
+
+        return $customFirst
+            ? "COALESCE({$custom}, {$ts}, 'N/A')"
+            : "COALESCE({$ts}, {$custom}, 'N/A')";
     }
 
     /**

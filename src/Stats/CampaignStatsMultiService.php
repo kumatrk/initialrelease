@@ -23,10 +23,16 @@ final class CampaignStatsMultiService
     private mysqli $db;
     private CampaignStatsPreAggregateReader $preAggregateReader;
     private CampaignStatsV2Service $v2;
+    private CampaignStatsBotCounts $botCounts;
+    private bool $withBots = true;
+
+    /** @var array<int, int> Opt-ins per hour from the last hourly breakdown scan. */
+    private array $hourOptins = [];
 
     public function __construct(mysqli $db)
     {
         $this->db = $db;
+        $this->botCounts = new CampaignStatsBotCounts($db);
         $this->preAggregateReader = new CampaignStatsPreAggregateReader($db);
         $this->v2 = new CampaignStatsV2Service($db);
     }
@@ -111,6 +117,14 @@ final class CampaignStatsMultiService
                 'revenue' => 0.0,
             ];
             $source = 'empty';
+        }
+
+        // After routing: reliability checks above keep reading stored bot_clicks.
+        if ($this->withBots && $source !== 'empty') {
+            $stored = (int) ($totals['bot_clicks'] ?? 0);
+            $totals['bot_clicks'] = $source === 'raw_clicks_cover'
+                ? ($this->botCounts->total($campaignIds, $utcRange['from'], $utcRange['to']) ?? $stored)
+                : $this->botCounts->summaryTotal($campaignIds, $utcRange['from'], $utcRange['to'], $stored);
         }
 
         $totalCost = $this->resolveTotalCost(
@@ -285,8 +299,17 @@ final class CampaignStatsMultiService
                 $utcRange['from'],
                 $utcRange['to'],
                 $timezone,
-                $filters
+                $filters,
+                $this->withBots
             );
+            $hourBots = [];
+            if ($this->withBots) {
+                $hourExpr = CampaignStatsExpressions::groupKeyParts(
+                    'hour',
+                    CampaignStatsExpressions::mysqlTimezoneOffset($timezone, $dateFrom)
+                )['expr'];
+                $hourBots = $this->botCounts->grouped($campaignIds, $utcRange['from'], $utcRange['to'], [$hourExpr]) ?? [];
+            }
             foreach ($chart['labels'] as $i => $label) {
                 $visitors = (int) ($chart['datasets']['visitors'][$i] ?? 0);
                 $clicks = (int) ($chart['datasets']['clicks'][$i] ?? 0);
@@ -301,6 +324,8 @@ final class CampaignStatsMultiService
                         'clicks' => $visitors,
                         'lp_clicks' => $clicks,
                         'conversions' => $conversions,
+                        'optins' => $this->hourOptins[$i] ?? 0,
+                        'bot_clicks' => $hourBots[$i] ?? 0,
                         'cost' => $cost,
                         'revenue' => $revenue,
                     ]
@@ -379,6 +404,34 @@ final class CampaignStatsMultiService
                 }
                 unset($row);
             }
+
+            if ($this->withBots) {
+                $botDim = $groupBy === 'campaign' ? 'kuma_campaign' : $groupBy;
+                $botExpr = $groupBy === 'campaign'
+                    ? 'cl.campaign_id'
+                    : CampaignStatsExpressions::groupKeyParts($groupBy, '+00:00')['expr'];
+                $reader = $this->preAggregateReader;
+                $rows = $useSummary
+                    ? $this->botCounts->overlayRows(
+                        $rows,
+                        $campaignIds,
+                        $utcRange['from'],
+                        $utcRange['to'],
+                        [$botDim],
+                        [$botExpr],
+                        '',
+                        '',
+                        [],
+                        static fn (string $from, string $to): ?array => $reader->queryBreakdownRows($campaignIds, $groupBy, $from, $to, [], $filters),
+                        false,
+                        static fn (string $from, string $to): ?array => $reader->queryStoredBotsByDay($campaignIds, $groupBy, $from, $to)
+                    )
+                    : $this->botCounts->apply(
+                        $rows,
+                        $this->botCounts->grouped($campaignIds, $utcRange['from'], $utcRange['to'], [$botExpr]) ?? [],
+                        [$botDim]
+                    );
+            }
         }
 
         // Match single-campaign time dims: default metric sort → chronological group order.
@@ -422,6 +475,9 @@ final class CampaignStatsMultiService
             'clicks' => 0,
             'lp_clicks' => 0,
             'conversions' => 0,
+            'optins' => 0,
+            'bot_clicks' => 0,
+            'bot_pct' => 0.0,
             'cost' => 0.0,
             'revenue' => 0.0,
             'profit' => 0.0,
@@ -434,9 +490,12 @@ final class CampaignStatsMultiService
             $totals['visitors'] += (int) ($row['clicks'] ?? $row['visitors'] ?? 0);
             $totals['lp_clicks'] += (int) ($row['lp_clicks'] ?? $row['action_clicks'] ?? 0);
             $totals['conversions'] += (int) ($row['conversions'] ?? 0);
+            $totals['optins'] += (int) ($row['optins'] ?? 0);
+            $totals['bot_clicks'] += (int) ($row['bot_clicks'] ?? 0);
             $totals['cost'] += (float) ($row['cost'] ?? 0);
             $totals['revenue'] += (float) ($row['revenue'] ?? 0);
         }
+        $totals['bot_pct'] = CampaignStatsBotCounts::pct($totals['visitors'], $totals['bot_clicks']);
         $totals['profit'] = $totals['revenue'] - $totals['cost'];
         $totals['cost'] = round($totals['cost'], 4);
         $totals['revenue'] = round($totals['revenue'], 4);
@@ -688,20 +747,22 @@ final class CampaignStatsMultiService
         }
         $stmt->close();
 
-        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        [$convSelect, $convWhere] = $this->conversionSelect(true);
         $convSql = "
             SELECT cl.campaign_id AS group_key,
-                   COUNT(*) AS conversions,
-                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
-            FROM clicks cl{$force}
-            INNER JOIN conversions cv ON cv.click_id = cl.click_id
+                   {$convSelect}
+            FROM {$this->conversionsFrom($utcFrom, $utcTo, $force)}
             WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$included}{$filterSql}
+              AND cv.ts >= ? AND cv.ts <= ?
               AND {$convWhere}
             GROUP BY cl.campaign_id
         ";
+        $cvTo = gmdate('Y-m-d H:i:s', strtotime($utcTo . ' UTC') + 14 * 86400);
+        $convTypes = $types . 'ss';
+        $convParams = array_merge($params, [$utcFrom, $cvTo]);
         $convStmt = $this->db->prepare($convSql);
         if ($convStmt !== false) {
-            $convStmt->bind_param($types, ...$params);
+            $convStmt->bind_param($convTypes, ...$convParams);
             $convStmt->execute();
             $convRes = $convStmt->get_result();
             while ($row = $convRes->fetch_assoc()) {
@@ -710,6 +771,7 @@ final class CampaignStatsMultiService
                     continue;
                 }
                 $byId[$cid]['conversions'] = (int) ($row['conversions'] ?? 0);
+                $byId[$cid]['optins'] = (int) ($row['optins'] ?? 0);
                 $byId[$cid]['revenue'] = (float) ($row['revenue'] ?? 0);
             }
             $convStmt->close();
@@ -1039,16 +1101,19 @@ final class CampaignStatsMultiService
             SELECT COALESCE(SUM({$convCount}), 0) AS conversions,
                    COALESCE(SUM({$optCount}), 0) AS optins,
                    COALESCE(SUM({$revCase}), 0) AS revenue
-            FROM clicks cl{$force}
-            INNER JOIN conversions cv ON cv.click_id = cl.click_id
+            FROM {$this->conversionsFrom($utcFrom, $utcTo, $force)}
             WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?{$includedSql}{$filterSql}
+              AND cv.ts >= ? AND cv.ts <= ?
         ";
         $conversions = 0;
         $optins = 0;
         $revenue = 0.0;
+        $cvTo = gmdate('Y-m-d H:i:s', strtotime($utcTo . ' UTC') + 14 * 86400);
+        $convTypes = $types . 'ss';
+        $convParams = array_merge($params, [$utcFrom, $cvTo]);
         $convStmt = $this->db->prepare($convSql);
         if ($convStmt !== false) {
-            $convStmt->bind_param($types, ...$params);
+            $convStmt->bind_param($convTypes, ...$convParams);
             $convStmt->execute();
             $convRow = $convStmt->get_result()->fetch_assoc() ?: [];
             $convStmt->close();
@@ -1263,17 +1328,20 @@ final class CampaignStatsMultiService
             SELECT {$dayExpr} AS day,
                    COUNT(*) AS conversions,
                    COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
-            FROM clicks cl{$force}
-            INNER JOIN conversions cv ON cv.click_id = cl.click_id
+            FROM {$this->conversionsFrom($utcFrom, $utcTo, $force)}
             WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?
             {$includedSql}
+              AND cv.ts >= ? AND cv.ts <= ?
               AND {$convWhere}
             GROUP BY day
         ";
         $convByDay = [];
+        $cvTo = gmdate('Y-m-d H:i:s', strtotime($utcTo . ' UTC') + 14 * 86400);
+        $convTypes = $types . 'ss';
+        $convParams = array_merge($params, [$utcFrom, $cvTo]);
         $convStmt = $this->db->prepare($convSql);
         if ($convStmt !== false) {
-            $convStmt->bind_param($types, ...$params);
+            $convStmt->bind_param($convTypes, ...$convParams);
             $convStmt->execute();
             $convRes = $convStmt->get_result();
             while ($row = $convRes->fetch_assoc()) {
@@ -1323,8 +1391,10 @@ final class CampaignStatsMultiService
         string $utcFrom,
         string $utcTo,
         string $timezone,
-        CampaignStatsQueryFilters $filters
+        CampaignStatsQueryFilters $filters,
+        bool $withOptins = false
     ): array {
+        $this->hourOptins = [];
         $byHour = array_fill(0, 24, ['visitors' => 0, 'clicks' => 0, 'conversions' => 0, 'revenue' => 0.0, 'cost' => 0.0]);
         if ($filters->hasActiveFilters()) {
             // Multi + advanced filters: not supported beyond TS/offer/landing on summary paths.
@@ -1385,18 +1455,20 @@ final class CampaignStatsMultiService
         $convHourExpr = $hourExpr;
         $convTypes = $types;
         $convParams = $params;
-        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        [$convSelect, $convWhere] = $this->conversionSelect($withOptins);
         $convSql = "
             SELECT {$convHourExpr} AS hour,
-                   COUNT(*) AS conversions,
-                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
-            FROM clicks cl{$force}
-            INNER JOIN conversions cv ON cv.click_id = cl.click_id
+                   {$convSelect}
+            FROM {$this->conversionsFrom($utcFrom, $utcTo, $force)}
             WHERE cl.campaign_id IN ({$placeholders}) AND cl.ts >= ? AND cl.ts <= ?
             {$includedSql}
+              AND cv.ts >= ? AND cv.ts <= ?
               AND {$convWhere}
             GROUP BY hour
         ";
+        $cvTo = gmdate('Y-m-d H:i:s', strtotime($utcTo . ' UTC') + 14 * 86400);
+        $convTypes .= 'ss';
+        $convParams = array_merge($convParams, [$utcFrom, $cvTo]);
         $convStmt = $this->db->prepare($convSql);
         if ($convStmt !== false) {
             $convStmt->bind_param($convTypes, ...$convParams);
@@ -1408,6 +1480,7 @@ final class CampaignStatsMultiService
                     continue;
                 }
                 $byHour[$hour]['conversions'] = (int) ($row['conversions'] ?? 0);
+                $this->hourOptins[$hour] = (int) ($row['optins'] ?? 0);
                 $byHour[$hour]['revenue'] = (float) ($row['revenue'] ?? 0);
             }
             $convStmt->close();
@@ -1459,6 +1532,8 @@ final class CampaignStatsMultiService
         string $dimension,
         CampaignStatsQueryFilters $filters
     ): array {
+        $withBots = $this->withBots;
+        $this->withBots = false;
         try {
             $bd = $this->getBreakdown(
                 $campaignIds,
@@ -1483,6 +1558,8 @@ final class CampaignStatsMultiService
                 'revenue' => [],
                 'profit' => [],
             ];
+        } finally {
+            $this->withBots = $withBots;
         }
         $labels = [];
         $visitors = [];
@@ -1540,6 +1617,51 @@ final class CampaignStatsMultiService
             'label' => (string) ($labels[$idx] ?? ''),
             'profit' => round($extreme, 2),
         ];
+    }
+
+    /**
+     * @return array{0: string, 1: string} select list, WHERE fragment
+     */
+    private function conversionSelect(bool $withOptins): array
+    {
+        $amount = $this->conversionAmountSql('cv');
+        $where = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        if (!$withOptins) {
+            return ["COUNT(*) AS conversions, COALESCE(SUM({$amount}), 0) AS revenue", $where];
+        }
+        $conv = ConversionStatsClassifier::conversionCountCaseSql('cv.event_key', $this->db);
+        $opt = ConversionStatsClassifier::optinCountCaseSql('cv.event_key');
+        $rev = ConversionStatsClassifier::conversionRevenueCaseSql('cv.event_key', $amount, $this->db);
+
+        return [
+            "COALESCE(SUM({$conv}), 0) AS conversions, COALESCE(SUM({$opt}), 0) AS optins, COALESCE(SUM({$rev}), 0) AS revenue",
+            "({$where} OR ({$opt}) = 1)",
+        ];
+    }
+
+    /**
+     * Start conversion joins from the small conversions table. Forcing the
+     * clicks range index here reads every click row in the window (~20s / 100k).
+     */
+    private function conversionsFirstFrom(): string
+    {
+        return 'conversions cv STRAIGHT_JOIN clicks ' . ClicksIndexHints::clickIdCoverAlias($this->db)
+            . ' ON cl.click_id = cv.click_id';
+    }
+
+    /**
+     * Short windows stay clicks-first so a hybrid edge with no clicks does not
+     * scan conversions. Longer Combine ranges start from conversions.
+     */
+    private function conversionsFrom(string $utcFrom, string $utcTo, string $clicksForce): string
+    {
+        $start = strtotime($utcFrom . ' UTC');
+        $end = strtotime($utcTo . ' UTC');
+        if ($start !== false && $end !== false && ($end - $start) <= 2 * 86400) {
+            return 'clicks cl' . $clicksForce . ' INNER JOIN conversions cv ON cv.click_id = cl.click_id';
+        }
+
+        return $this->conversionsFirstFrom();
     }
 
     private function conversionAmountSql(string $alias = 'cv'): string

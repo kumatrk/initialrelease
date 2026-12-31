@@ -17,7 +17,7 @@ final class StatsResponseCache
     public const TTL_DASHBOARD = 20;
 
     /** Bump when dashboard/list aggregate date logic changes so stale zero payloads are not reused. */
-    private const KEY_VERSION = 'v10-hot-clicks-table';
+    private const KEY_VERSION = 'v11-bot-counts';
 
     private const FILE_PREFIX = 'sk_stats_';
 

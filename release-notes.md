@@ -1,3 +1,28 @@
+# Simple Kuma Tracker Version 1.1.5.60
+
+## Changes in 1.1.5.60
+
+### Campaign Stats Bot %
+- Bot % could show 0.00% on Campaign Stats KPI cards, totals, and Breakdown rows even when excluded clicks existed
+- Reports still choose the daily summary or token aggregate path first. Bot counts are applied after that choice, so a stale stored bot count does not push Last 7 or Last 30 onto a raw click scan
+- When the stored campaign bot count already matches excluded clicks, Breakdown keeps the stored row counts
+- When the stored count is stale, Bot % is corrected from excluded clicks. Large stale ranges sample that correction so the report stays inside the usual timeout
+- Included `suspected_bot` clicks with `exclude_from_stats = 0` stay in Visitors and are not counted in Bot %
+- Click recording and the hourly summary rebuild keep the 1.1.5.59 visitor and bot grain. Update Now does not rewrite historical summary rows
+
+### Campaign Stats Breakdown and Combine
+- Lean Offer Breakdown no longer fails with Unknown column `o.name` when the selected range has excluded clicks
+- Combine conversion reads stay bounded to the report window, with a short allowance for delayed postbacks
+- Filtered Campaign Stats cost allocation stays scoped to the campaign. Token filters also apply to lean totals
+
+### Upgrade notes
+- **No migration.** Update Now / replace zip
+- Config / `.env` / storage preserved
+- Edge / Cloudflare Worker unchanged (**no Deploy Worker** required)
+- Existing 1.1.5.54 through 1.1.5.59 installs can Update Now immediately
+
+---
+
 # Simple Kuma Tracker Version 1.1.5.59
 
 ## Changes in 1.1.5.59

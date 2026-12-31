@@ -181,6 +181,7 @@ final class TimezoneSummaryBlend
     {
         self::$reliabilityMemo = [];
         self::$reliabilityGeneration++;
+        CampaignStatsBotCounts::clearMemo();
         $dir = dirname(__DIR__, 2) . '/storage/cache';
         if (is_dir($dir)) {
             foreach (glob($dir . '/sk_sum_rel_*.json') ?: [] as $file) {
@@ -482,6 +483,8 @@ final class TimezoneSummaryBlend
                     $byKey[$key]['clicks'] = (int)($row['clicks'] ?? 0);
                     $byKey[$key]['lp_clicks'] = (int)($row['lp_clicks'] ?? 0);
                     $byKey[$key]['conversions'] = (int)($row['conversions'] ?? 0);
+                    $byKey[$key]['optins'] = (int)($row['optins'] ?? 0);
+                    $byKey[$key]['bot_clicks'] = (int)($row['bot_clicks'] ?? 0);
                     $byKey[$key]['cost'] = (float)($row['cost'] ?? 0);
                     $byKey[$key]['revenue'] = (float)($row['revenue'] ?? 0);
                     $byKey[$key]['direct_clicks'] = (int)($row['direct_clicks'] ?? 0);
@@ -490,6 +493,8 @@ final class TimezoneSummaryBlend
                 $byKey[$key]['clicks'] += (int)($row['clicks'] ?? 0);
                 $byKey[$key]['lp_clicks'] += (int)($row['lp_clicks'] ?? 0);
                 $byKey[$key]['conversions'] += (int)($row['conversions'] ?? 0);
+                $byKey[$key]['optins'] += (int)($row['optins'] ?? 0);
+                $byKey[$key]['bot_clicks'] += (int)($row['bot_clicks'] ?? 0);
                 $byKey[$key]['cost'] += (float)($row['cost'] ?? 0);
                 $byKey[$key]['revenue'] += (float)($row['revenue'] ?? 0);
                 if (isset($row['direct_clicks'])) {
@@ -515,6 +520,8 @@ final class TimezoneSummaryBlend
                     'clicks' => (int)$row['clicks'],
                     'lp_clicks' => (int)$row['lp_clicks'],
                     'conversions' => (int)$row['conversions'],
+                    'optins' => (int)$row['optins'],
+                    'bot_clicks' => (int)$row['bot_clicks'],
                     'cost' => (float)$row['cost'],
                     'revenue' => (float)$row['revenue'],
                 ]

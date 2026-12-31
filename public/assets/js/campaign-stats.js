@@ -1474,7 +1474,7 @@
         const lpClicks = Number(t.lp_clicks ?? 0) || 0;
         const ctr = t.ctr != null ? Number(t.ctr) : (visitors > 0 ? (lpClicks / visitors) * 100 : 0);
         const botClicks = Number(t.bot_clicks ?? 0) || 0;
-        const botPct = t.bot_pct != null ? Number(t.bot_pct) : (visitors > 0 ? (botClicks / visitors) * 100 : 0);
+        const botPct = t.bot_pct != null ? Number(t.bot_pct) : (visitors + botClicks > 0 ? (botClicks / (visitors + botClicks)) * 100 : 0);
         const leading = state.layout === 'flat'
             ? state.dimensions.map((_, idx) => (
                 idx === 0
@@ -2116,8 +2116,9 @@
         const expandBtn = (!flat && hasChildren)
             ? `<button type="button" class="expand-btn" data-expand="${rowId}" aria-label="Expand">${expanded ? '▼' : '▶'}</button>`
             : '<span class="stats-v2-expand-spacer" aria-hidden="true"></span>';
-        const botPct = row.bot_pct != null ? Number(row.bot_pct) : (Number(row.clicks) > 0 ? ((Number(row.bot_clicks) || 0) / Number(row.clicks)) * 100 : 0);
         const botClicks = Number(row.bot_clicks || 0);
+        const botBase = (Number(row.clicks) || 0) + botClicks;
+        const botPct = row.bot_pct != null ? Number(row.bot_pct) : (botBase > 0 ? (botClicks / botBase) * 100 : 0);
         let leading;
         if (flat) {
             const vals = Array.isArray(row.dim_values) ? row.dim_values : [];

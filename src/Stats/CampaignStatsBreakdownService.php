@@ -45,7 +45,7 @@ class CampaignStatsBreakdownService
 
         // Hermes summary/lean path (same as campaign stats UI). Do not use
         // scopedApiCostJoins for unfiltered group_by — that path is ~40× slower.
-        $v2 = new CampaignStatsV2Service($this->db);
+        $v2 = (new CampaignStatsV2Service($this->db))->withoutBotCounts();
         try {
             $bd = $v2->getBreakdown(
                 $campaignId,

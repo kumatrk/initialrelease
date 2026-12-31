@@ -25,6 +25,14 @@ class CampaignStatsV2Service
     private string $clicksTable;
     private CampaignStatsBreakdownService $breakdownService;
     private CampaignStatsPreAggregateReader $preAggregateReader;
+    private CampaignStatsBotCounts $botCounts;
+    private bool $withBots = true;
+
+    /** @var array<array-key, int> Excluded clicks seen by the last lean breakdown scan. */
+    private array $leanBots = [];
+
+    /** @var list<string> Allowed token filter keys for the breakdown in progress. */
+    private array $activeFilterKeys = [];
 
     /** Max calendar days for raw-click breakdown queries. */
     public const MAX_BREAKDOWN_DAYS = 90;
@@ -38,6 +46,15 @@ class CampaignStatsV2Service
         $this->clicksTable = ClicksTableResolver::getStatsTable($db);
         $this->breakdownService = new CampaignStatsBreakdownService($db);
         $this->preAggregateReader = new CampaignStatsPreAggregateReader($db);
+        $this->botCounts = new CampaignStatsBotCounts($db);
+    }
+
+    /** Callers that never show bots (public API, chart insights) skip that work. */
+    public function withoutBotCounts(): self
+    {
+        $this->withBots = false;
+
+        return $this;
     }
 
     /**
@@ -167,14 +184,19 @@ class CampaignStatsV2Service
         $lpClicks = CampaignStatsExpressions::lpClicksCountExpr('cl', 'ts', $usePersistedFlag);
         $conversions = CampaignStatsExpressions::conversionsCountExpr('cl', 'ts', $usePersistedFlag);
         $optins = CampaignStatsExpressions::optinsCountExpr('cl', 'ts', $usePersistedFlag);
-        $botClicks = CampaignStatsExpressions::botClicksCountExpr('cl', 'ts', $usePersistedFlag);
         $lpValid = CampaignStatsExpressions::validClickCase('cl', 'ts', $usePersistedFlag);
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $filterKeys);
 
         $useScopedCost = $filters->requiresScopedCost();
-        $fbCase = CampaignStatsCostSql::perClickFacebookCostCase($clicksTable);
-        $gaCase = CampaignStatsCostSql::perClickGoogleCostCase($clicksTable);
-        $fbJoins = $useScopedCost ? CampaignStatsCostSql::scopedApiCostJoins($clicksTable)['joins'] : '';
+        $scopedCost = ['joins' => '', 'fb' => '0', 'ga' => '0', 'binds' => []];
+        $fbCase = $gaCase = '0';
+        $fbJoins = '';
+        if ($useScopedCost) {
+            $scopedCost = CampaignStatsCostSql::campaignScopedCost($this->db, $clicksTable, $campaignId, $utcRange['from'], $utcRange['to']);
+            $fbCase = $scopedCost['fb'];
+            $gaCase = $scopedCost['ga'];
+            $fbJoins = $scopedCost['joins'];
+        }
 
         $costSelect = $useScopedCost
             ? "COALESCE(SUM(cl.cost), 0) AS manual_cost, COALESCE(SUM({$fbCase}), 0) AS fb_cost, COALESCE(SUM({$gaCase}), 0) AS ga_cost"
@@ -187,7 +209,6 @@ class CampaignStatsV2Service
                 COUNT(DISTINCT CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN {$lpValid} ELSE NULL END) AS direct_clicks,
                 {$conversions} AS conversions,
                 {$optins} AS optins,
-                {$botClicks} AS bot_clicks,
                 {$costSelect},
                 COALESCE(SUM(conv.revenue_sum), 0) AS revenue
             FROM {$clicksTable} cl
@@ -201,12 +222,8 @@ class CampaignStatsV2Service
         $types = 'iss' . $filterTypes;
         $params = array_merge([$campaignId, $utcRange['from'], $utcRange['to']], $filterParams);
         if ($useScopedCost) {
-            [$types, $params] = CampaignStatsCostSql::mergeScopedApiJoinDateBinds(
-                $utcRange['from'],
-                $utcRange['to'],
-                $types,
-                $params
-            );
+            $types = str_repeat('s', count($scopedCost['binds'])) . $types;
+            $params = array_merge($scopedCost['binds'], $params);
         }
         [$types, $params] = CampaignStatsExpressions::mergeConversionsAggJoinBinds(
             $campaignId,
@@ -267,6 +284,8 @@ class CampaignStatsV2Service
                 'lp_clicks' => (int)($row['lp_clicks'] ?? 0),
                 'direct_clicks' => (int)($row['direct_clicks'] ?? 0),
                 'conversions' => (int)($row['conversions'] ?? 0),
+                'optins' => (int)($row['optins'] ?? 0),
+                'bot_clicks' => $this->filteredBotTotal($campaignId, $utcRange['from'], $utcRange['to'], $filters, $filterKeys),
                 'manual_cost' => $manualCost,
                 'revenue' => (float)($row['revenue'] ?? 0),
             ],
@@ -330,7 +349,14 @@ class CampaignStatsV2Service
         $directClicksCount = (int)($totals['direct_clicks'] ?? 0);
         $conversionsCount = (int)($totals['conversions'] ?? 0);
         $optinsCount = (int)($totals['optins'] ?? 0);
+        // After routing: reliability checks above keep reading stored bot_clicks.
         $botClicksCount = (int)($totals['bot_clicks'] ?? 0);
+        if ($this->withBots && $source !== 'raw_clicks') {
+            $botRange = Formatter::convertDateRangeToUTC($dateFrom, $dateTo, $timezone);
+            $botClicksCount = $source === 'raw_clicks_cover'
+                ? ($this->botCounts->total([$campaignId], $botRange['from'], $botRange['to']) ?? $botClicksCount)
+                : $this->botCounts->summaryTotal([$campaignId], $botRange['from'], $botRange['to'], $botClicksCount);
+        }
         $revenue = (float)($totals['revenue'] ?? 0);
         $profit = $revenue - $totalCost;
         $roi = $totalCost > 0 ? (($revenue - $totalCost) / $totalCost) * 100 : 0.0;
@@ -453,7 +479,6 @@ class CampaignStatsV2Service
         $lpClicks = CampaignStatsExpressions::lpClicksCountExpr('cl', 'ts', $usePersistedFlag);
         $conversions = CampaignStatsExpressions::conversionsCountExpr('cl', 'ts', $usePersistedFlag);
         $optins = CampaignStatsExpressions::optinsCountExpr('cl', 'ts', $usePersistedFlag);
-        $botClicks = CampaignStatsExpressions::botClicksCountExpr('cl', 'ts', $usePersistedFlag);
         $lpValid = CampaignStatsExpressions::validClickCase('cl', 'ts', $usePersistedFlag);
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $filterKeys);
 
@@ -464,7 +489,6 @@ class CampaignStatsV2Service
                 COUNT(DISTINCT CASE WHEN cl.lp_click = 1 AND cl.landing_page_id IS NULL THEN {$lpValid} ELSE NULL END) AS direct_clicks,
                 {$conversions} AS conversions,
                 {$optins} AS optins,
-                {$botClicks} AS bot_clicks,
                 COALESCE(SUM(cl.cost), 0) AS manual_cost,
                 COALESCE(SUM(conv.revenue_sum), 0) AS revenue
             FROM {$clicksTable} cl
@@ -495,7 +519,8 @@ class CampaignStatsV2Service
             'direct_clicks' => (int)($row['direct_clicks'] ?? 0),
             'conversions' => (int)($row['conversions'] ?? 0),
             'optins' => (int)($row['optins'] ?? 0),
-            'bot_clicks' => (int)($row['bot_clicks'] ?? 0),
+            // Keep the pre-overlay value for the reliability check on blended totals.
+            'bot_clicks' => 0,
             'manual_cost' => (float)($row['manual_cost'] ?? 0),
             'revenue' => (float)($row['revenue'] ?? 0),
         ];
@@ -638,8 +663,22 @@ class CampaignStatsV2Service
             );
         }
 
-        if ($rows === null || $rows === []) {
-            return $rows;
+        if ($rows === null) {
+            return null;
+        }
+        $isTokenGrain = $tokenHourlyNest || $this->isTokenBreakdownDimension($groupBy);
+        if ($rows === []) {
+            if (!$this->withBots) {
+                return $rows;
+            }
+            if ($isTokenGrain) {
+                $tokenDim = $groupBy === 'hour' ? (string) ($parentPath[0]['dimension'] ?? '') : $groupBy;
+                if ($this->botCounts->isUnaggregatedToken($tokenDim)) {
+                    return $rows;
+                }
+            }
+
+            return $this->overlayPreAggregateBots($rows, $campaignId, $groupBy, $dateFrom, $userTimezone, $utcFrom, $utcTo, $parentPath, $filters, $utcAligned);
         }
 
         if ($apiCost) {
@@ -655,7 +694,159 @@ class CampaignStatsV2Service
             );
         }
 
-        return $rows;
+        return $this->overlayPreAggregateBots($rows, $campaignId, $groupBy, $dateFrom, $userTimezone, $utcFrom, $utcTo, $parentPath, $filters, $utcAligned);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @param list<array{dimension: string, value: string}> $parentPath
+     * @return list<array<string, mixed>>
+     */
+    private function overlayPreAggregateBots(
+        array $rows,
+        int $campaignId,
+        string $groupBy,
+        string $dateFrom,
+        string $userTimezone,
+        string $utcFrom,
+        string $utcTo,
+        array $parentPath,
+        CampaignStatsQueryFilters $filters,
+        bool $utcAligned
+    ): array {
+        if (!$this->withBots) {
+            return $rows;
+        }
+        $tokenDim = $this->isTokenHourlyBreakdownNest($groupBy, $parentPath) && $groupBy === 'hour'
+            ? (string) ($parentPath[0]['dimension'] ?? '')
+            : $groupBy;
+        if ($this->isTokenBreakdownDimension($tokenDim) && $this->botCounts->isUnaggregatedToken($tokenDim)) {
+            return $rows;
+        }
+        $offset = $utcAligned ? '+00:00' : CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom);
+        [$where, $types, $params] = $this->botScopeSql($parentPath, $offset);
+
+        return $this->botCounts->overlayRows(
+            $rows,
+            [$campaignId],
+            $utcFrom,
+            $utcTo,
+            [$groupBy],
+            [$this->preAggregateBotExpr($groupBy, $offset)],
+            $where,
+            $types,
+            $params,
+            fn (string $from, string $to): ?array => $this->preAggregateReader->queryBreakdownRows($campaignId, $groupBy, $from, $to, $parentPath, $filters),
+            false,
+            fn (string $from, string $to): ?array => $this->preAggregateReader->queryStoredBotsByDay($campaignId, $groupBy, $from, $to, $parentPath)
+        );
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @param list<string> $dimensions
+     * @return list<array<string, mixed>>
+     */
+    private function overlayFlatPreAggregateBots(
+        array $rows,
+        int $campaignId,
+        array $dimensions,
+        string $utcFrom,
+        string $utcTo,
+        CampaignStatsQueryFilters $filters,
+        bool $tokenGrain
+    ): array {
+        if (!$this->withBots) {
+            return $rows;
+        }
+        $exprs = [];
+        $grainDim = 'date';
+        foreach ($dimensions as $dim) {
+            $exprs[] = $this->preAggregateBotExpr($dim, '+00:00');
+            if ($tokenGrain && $this->isTokenBreakdownDimension($dim)) {
+                $grainDim = $dim;
+            }
+        }
+        if ($tokenGrain) {
+            if ($this->botCounts->isUnaggregatedToken($grainDim)) {
+                return $rows;
+            }
+            if ($rows === [] && !$this->botCounts->count([$campaignId], $utcFrom, $utcTo, '')) {
+                return $rows;
+            }
+        }
+        $reader = $this->preAggregateReader;
+
+        return $this->botCounts->overlayRows(
+            $rows,
+            [$campaignId],
+            $utcFrom,
+            $utcTo,
+            $dimensions,
+            $exprs,
+            '',
+            '',
+            [],
+            static fn (string $from, string $to): ?array => $tokenGrain
+                ? $reader->queryFlatTokenDailyBreakdown($campaignId, $dimensions, $from, $to, $filters)
+                : $reader->queryFlatDailySummaryBreakdown($campaignId, $dimensions, $from, $to, $filters),
+            true,
+            static fn (string $from, string $to): ?array => $reader->queryStoredBotsByDay($campaignId, $grainDim, $from, $to)
+        );
+    }
+
+    private function preAggregateBotExpr(string $dim, string $offset): string
+    {
+        return $this->isTokenBreakdownDimension($dim)
+            ? CampaignStatsBotCounts::tokenExpr($dim)
+            : CampaignStatsExpressions::groupKeyParts($dim, $offset)['expr'];
+    }
+
+    /**
+     * Parent filter for bots under summary-served rows.
+     *
+     * @param list<array{dimension: string, value: string}> $parentPath
+     * @return array{0: string, 1: string, 2: list<mixed>}
+     */
+    private function botScopeSql(array $parentPath, string $offset): array
+    {
+        if (count($parentPath) === 1) {
+            $dim = (string) ($parentPath[0]['dimension'] ?? '');
+            if ($dim !== '' && $this->isTokenBreakdownDimension($dim)) {
+                return [' AND (' . CampaignStatsBotCounts::tokenExpr($dim) . ') = ?', 's', [trim((string) ($parentPath[0]['value'] ?? ''))]];
+            }
+        }
+        [$sql, $params, $types] = $this->buildParentFilterSql($parentPath, $offset);
+
+        return [$sql, $types, $params];
+    }
+
+    /**
+     * @param list<string> $filterKeys
+     */
+    private function filteredBotTotal(int $campaignId, string $utcFrom, string $utcTo, CampaignStatsQueryFilters $filters, array $filterKeys): int
+    {
+        if (!$this->withBots) {
+            return 0;
+        }
+        [$where, $types, $params] = $filters->clickFilterSql($this->db, 'cl', $filterKeys, false);
+
+        return $this->botCounts->count([$campaignId], $utcFrom, $utcTo, $where, $types, $params, $this->clicksTable !== 'clicks') ?? 0;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @param list<string> $dims
+     * @param array<array-key, int> $counts
+     * @return list<array<string, mixed>>
+     */
+    private function applyRawBots(array $rows, array $counts, array $dims, bool $flat = false): array
+    {
+        if (!$this->withBots || $counts === []) {
+            return $rows;
+        }
+
+        return $this->botCounts->apply($rows, $counts, $dims, $flat);
     }
 
     /**
@@ -1070,19 +1261,26 @@ class CampaignStatsV2Service
                 }
                 $parts[] = $rows;
             } else {
-                $parts[] = $this->queryRawBreakdownAggregateRows(
-                    $campaignId,
-                    $groupBy,
-                    $segment['from'],
-                    $segment['to'],
-                    $userTimezone,
-                    $dateFrom,
-                    $dateTo,
-                    $parentPath,
-                    $filters,
-                    $filterKeys,
-                    $campaign
-                );
+                // Bots for the whole window are applied once after the merge.
+                $withBots = $this->withBots;
+                $this->withBots = false;
+                try {
+                    $parts[] = $this->queryRawBreakdownAggregateRows(
+                        $campaignId,
+                        $groupBy,
+                        $segment['from'],
+                        $segment['to'],
+                        $userTimezone,
+                        $dateFrom,
+                        $dateTo,
+                        $parentPath,
+                        $filters,
+                        $filterKeys,
+                        $campaign
+                    );
+                } finally {
+                    $this->withBots = $withBots;
+                }
             }
         }
 
@@ -1228,19 +1426,25 @@ class CampaignStatsV2Service
         string $dimension,
         CampaignStatsQueryFilters $filters
     ): array {
-        $bd = $this->getBreakdown(
-            $campaignId,
-            $dateFrom,
-            $dateTo,
-            $timezone,
-            [$dimension],
-            [],
-            1,
-            50,
-            'group',
-            'asc',
-            $filters
-        );
+        $withBots = $this->withBots;
+        $this->withBots = false;
+        try {
+            $bd = $this->getBreakdown(
+                $campaignId,
+                $dateFrom,
+                $dateTo,
+                $timezone,
+                [$dimension],
+                [],
+                1,
+                50,
+                'group',
+                'asc',
+                $filters
+            );
+        } finally {
+            $this->withBots = $withBots;
+        }
         $labels = [];
         $visitors = [];
         $clicks = [];
@@ -1389,6 +1593,7 @@ class CampaignStatsV2Service
         $page = max(1, $page);
 
         $filterKeys = $this->filterableKeys($campaignId, $dateFrom, $dateTo, $timezone);
+        $this->activeFilterKeys = $filterKeys;
 
         ReportingQueryCancel::throwIfAborted();
         $result = $this->queryBreakdownLevel(
@@ -1421,6 +1626,8 @@ class CampaignStatsV2Service
                 'direct_clicks' => $summary['direct_clicks'] ?? 0,
                 'conversions' => $summary['conversions'],
                 'optins' => $summary['optins'] ?? 0,
+                'bot_clicks' => $summary['bot_clicks'] ?? 0,
+                'bot_pct' => $summary['bot_pct'] ?? 0.0,
                 'conversion_rate' => $summary['conversion_rate'],
                 'ctr' => $summary['ctr'],
                 'cost' => $summary['cost'],
@@ -1554,7 +1761,7 @@ class CampaignStatsV2Service
         ReportingQueryCancel::throwIfAborted();
         // Cache the full flat aggregation without page/per_page so Export CSV and
         // page 2+ do not re-scan clicks / rebuild the same Date×Zone matrix.
-        $flatCacheKey = StatsResponseCache::makeKey($campaignId, 'flat_multi_all', [
+        $flatCacheKey = StatsResponseCache::makeKey($campaignId, $this->withBots ? 'flat_multi_all' : 'flat_multi_all_nobots', [
             'dimensions' => $dimensions,
             'date_from' => $dateFrom,
             'date_to' => $dateTo,
@@ -1623,6 +1830,8 @@ class CampaignStatsV2Service
             'direct_clicks' => $summary['direct_clicks'] ?? 0,
             'conversions' => $summary['conversions'],
             'optins' => $summary['optins'] ?? 0,
+            'bot_clicks' => $summary['bot_clicks'] ?? 0,
+            'bot_pct' => $summary['bot_pct'] ?? 0.0,
             'conversion_rate' => $summary['conversion_rate'],
             'ctr' => $summary['ctr'],
             'cost' => $summary['cost'],
@@ -1701,9 +1910,10 @@ class CampaignStatsV2Service
                             );
                         }
 
-                        return $pre;
+                        return $this->overlayFlatPreAggregateBots($pre, $campaignId, $dimensions, $utcFrom, $utcTo, $filters, false);
                     }
                 }
+
 
                 // Date|Week|DoW × Zone ID (and other TS tokens) — token daily, not raw JSON scan.
                 if ($this->preAggregateReader->canUseFlatTokenDailyBreakdown($dimensions, $filters)) {
@@ -1726,7 +1936,7 @@ class CampaignStatsV2Service
                             );
                         }
 
-                        return $pre;
+                        return $this->overlayFlatPreAggregateBots($pre, $campaignId, $dimensions, $utcFrom, $utcTo, $filters, true);
                     }
                 }
             }
@@ -1754,7 +1964,7 @@ class CampaignStatsV2Service
             );
         }
 
-        return $rows;
+        return $this->applyRawBots($rows, $this->leanBots, $dimensions, true);
     }
 
     /**
@@ -2268,6 +2478,7 @@ class CampaignStatsV2Service
                     CampaignStatsExpressions::mysqlTimezoneOffset($userTimezone, $dateFrom)
                 );
             }
+            $allRows = $this->applyRawBots($allRows, $this->leanBots, [$groupBy]);
 
             return $this->paginateBreakdownRows($allRows, $groupBy, $dateFrom, $dateTo, $page, $perPage, $sort, $order);
         }
@@ -2282,9 +2493,11 @@ class CampaignStatsV2Service
         $lpClicks = CampaignStatsExpressions::lpClicksCountExpr('cl', 'ts', $usePersistedFlag);
         $directClicks = CampaignStatsExpressions::directClicksCountExpr('cl', 'ts', $usePersistedFlag);
         $conversions = CampaignStatsExpressions::conversionsCountExpr('cl', 'ts', $usePersistedFlag);
-        $fbCase = CampaignStatsCostSql::perClickFacebookCostCase($clicksTable);
-        $gaCase = CampaignStatsCostSql::perClickGoogleCostCase($clicksTable);
-        $fbJoins = CampaignStatsCostSql::scopedApiCostJoins($clicksTable)['joins'];
+        $optins = CampaignStatsExpressions::optinsCountExpr('cl', 'ts', $usePersistedFlag);
+        $scopedCost = CampaignStatsCostSql::campaignScopedCost($this->db, $clicksTable, $campaignId, $utcFrom, $utcTo);
+        $fbCase = $scopedCost['fb'];
+        $gaCase = $scopedCost['ga'];
+        $fbJoins = $scopedCost['joins'];
 
         $selectLabel = $labelExpr !== null ? ", {$labelExpr} AS group_label" : ', NULL AS group_label';
         $joinOffer = ($groupBy === 'offer') ? 'LEFT JOIN offers o ON o.id = cl.offer_id' : '';
@@ -2308,7 +2521,8 @@ class CampaignStatsV2Service
 
         $types = 'iss' . $filterTypes . $parentTypes;
         $params = array_merge([$campaignId, $utcFrom, $utcTo], $filterParams, $parentParams);
-        [$types, $params] = CampaignStatsCostSql::mergeScopedApiJoinDateBinds($utcFrom, $utcTo, $types, $params);
+        $types = str_repeat('s', count($scopedCost['binds'])) . $types;
+        $params = array_merge($scopedCost['binds'], $params);
         [$types, $params] = CampaignStatsExpressions::mergeConversionsAggJoinBinds(
             $campaignId,
             $utcFrom,
@@ -2324,6 +2538,7 @@ class CampaignStatsV2Service
                    {$lpClicks} AS lp_clicks,
                    {$directClicks} AS direct_clicks,
                    {$conversions} AS conversions,
+                   {$optins} AS optins,
                    COALESCE(SUM(cl.cost), 0) AS manual_cost,
                    COALESCE(SUM({$fbCase}), 0) AS fb_cost,
                    COALESCE(SUM({$gaCase}), 0) AS ga_cost,
@@ -2340,6 +2555,21 @@ class CampaignStatsV2Service
             $allRows[] = $this->formatBreakdownRow($row);
         }
         $stmt->close();
+
+        if ($this->withBots) {
+            [$botWhere, $botTypes, $botParams] = $filters->clickFilterSql($this->db, 'cl', $filterKeys, false);
+            $counts = $this->botCounts->grouped(
+                [$campaignId],
+                $utcFrom,
+                $utcTo,
+                [$groupExpr],
+                $botWhere . $parentSql,
+                $botTypes . $parentTypes,
+                array_merge($botParams, $parentParams),
+                $clicksTable !== 'clicks'
+            );
+            $allRows = $this->applyRawBots($allRows, $counts ?? [], [$groupBy]);
+        }
 
         return $this->paginateBreakdownRows($allRows, $groupBy, $dateFrom, $dateTo, $page, $perPage, $sort, $order);
     }
@@ -2497,7 +2727,7 @@ class CampaignStatsV2Service
         [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
         // Do not let clickFilterSql inject exclude_from_stats — country/device indexes
         // omit that column, and a blind equality forces fat row lookups (~6s / 100k).
-        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', [], false);
+        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $this->activeFilterKeys, false);
         $force = $this->nestParentCountForceIndex($parentPath);
         $includedSql = $this->leanIncludedExclusionSql($force, $campaignId, $utcFrom, $utcTo);
         $sql = "
@@ -2549,7 +2779,7 @@ class CampaignStatsV2Service
         string $timezoneOffset
     ): array {
         [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
-        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', []);
+        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $this->activeFilterKeys);
         $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
         $includedSql = $hasExclusionFlag ? ' AND cl.exclude_from_stats = 0' : '';
         $convCount = ConversionStatsClassifier::conversionCountCaseSql('cv.event_key', $this->db);
@@ -2675,7 +2905,7 @@ class CampaignStatsV2Service
     ): ?array {
         [$parentSql, $parentParams, $parentTypes] = $this->buildParentFilterSql($parentPath, $timezoneOffset);
         $hasExclusionFlag = StatsExclusionFlag::columnExists($this->db, 'clicks');
-        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', []);
+        [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $this->activeFilterKeys);
 
         // Prefer cover when we need exclude + lp_click + cost in one pass: those columns
         // live on idx_clicks_ts_stats_cover. Putting exclude_from_stats on idx_campaign_ts
@@ -2683,7 +2913,9 @@ class CampaignStatsV2Service
         // Nest under offer keeps the offer composite (parent filter selectivity).
         // Other nest parents stay on campaign_ts: language/isp indexes omit ts, so
         // forcing them on a date-range SUM walks all-time rows for that campaign.
+        // A token filter reads columns cover omits, so keep that scan on one campaign.
         $useCoverTotals = $hasExclusionFlag && $parentPath === []
+            && !($filters->hasTokenFilter() && in_array($filters->tokenParam, $this->activeFilterKeys, true))
             && ClicksIndexHints::forceIndex($this->db, ClicksIndexHints::TS_STATS_COVER) !== '';
         if ($parentPath !== []) {
             if ($this->parentPathIsOnlyOfferOrLanding($parentPath)) {
@@ -2857,6 +3089,7 @@ class CampaignStatsV2Service
         $usesJsonGroup = str_contains($groupExpr, 'JSON_EXTRACT') || str_contains($groupExpr, 'extra_json');
         $byKey = [];
         $usedJsonBatch = false;
+        $this->leanBots = [];
         if ($usesJsonGroup && !$coverDimMetrics) {
             $jsonCounts = $this->queryLeanJsonBreakdownCounts(
                 $campaignId,
@@ -2879,6 +3112,7 @@ class CampaignStatsV2Service
             }
         }
 
+        $this->leanBots = $usedJsonBatch ? $this->leanBots : [];
         if (!$usedJsonBatch) {
         if ($coverDimMetrics) {
             $sql = "
@@ -2945,7 +3179,8 @@ class CampaignStatsV2Service
                 $byKey,
                 $campaignId,
                 $groupExpr,
-                $labelExpr,
+                // Names are attached after the scan; this query has no label join.
+                $skipLabelJoin ? null : $labelExpr,
                 $groupBySql,
                 $utcFrom,
                 $utcTo,
@@ -2956,6 +3191,16 @@ class CampaignStatsV2Service
                 $parentTypes,
                 $parentParams
             );
+        } elseif ($includedSql !== '' && $this->withBots && $this->rangeHasExcludedClicks($campaignId, $utcFrom, $utcTo)) {
+            $this->leanBots = $this->botCounts->grouped(
+                [$campaignId],
+                $utcFrom,
+                $utcTo,
+                [$groupExpr],
+                $filterSql . $parentSql,
+                $filterTypes . $parentTypes,
+                array_merge($filterParams, $parentParams)
+            ) ?? [];
         }
 
         if ($skipLabelJoin && $dim === 'offer' && $byKey !== []) {
@@ -3028,9 +3273,11 @@ class CampaignStatsV2Service
                 if ($visitorSum > 0) {
                     $convTotal = (int) $scopedTotals['conversions'];
                     $revTotal = (float) $scopedTotals['revenue'];
+                    $optTotal = (int) ($scopedTotals['optins'] ?? 0);
                     foreach ($byKey as &$row) {
                         $share = $row['clicks'] / $visitorSum;
                         $row['conversions'] = (int) round($convTotal * $share);
+                        $row['optins'] = (int) round($optTotal * $share);
                         $row['revenue'] = round($revTotal * $share, 4);
                     }
                     unset($row);
@@ -3071,6 +3318,7 @@ class CampaignStatsV2Service
         // Multi-dim flat often mixes token JSON + joins; skip FORCE INDEX (optimizer picks).
         $force = '';
         $includedSql = $this->leanIncludedExclusionSql($force, $campaignId, $utcFrom, $utcTo);
+        $this->leanBots = [];
         foreach ($dimensions as $dim) {
             if ($dim === 'offer') {
                 $joinOffer = true;
@@ -3184,11 +3432,10 @@ class CampaignStatsV2Service
             $convSelect[] = "{$parts['expr']} AS dim{$i}_key";
             $convGroup[] = $parts['expr'];
         }
-        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        [$convSelectSql, $convWhere] = $this->leanConversionSelect();
         $convSql = '
             SELECT ' . implode(",\n                       ", $convSelect) . ',
-                   COUNT(*) AS conversions,
-                   COALESCE(SUM(' . $this->conversionAmountSql('cv') . '), 0) AS revenue
+                   ' . $convSelectSql . '
             FROM clicks cl' . $force . '
             INNER JOIN conversions cv ON cv.click_id = cl.click_id
             ' . $joinSql . '
@@ -3207,6 +3454,9 @@ class CampaignStatsV2Service
                 }
                 $composite = implode("\x1f", $keyParts);
                 if (!isset($byKey[$composite])) {
+                    if ((int) ($row['conversions'] ?? 0) === 0) {
+                        continue;
+                    }
                     $dimValues = [];
                     $nameParts = [];
                     foreach ($dimensions as $i => $dim) {
@@ -3235,6 +3485,7 @@ class CampaignStatsV2Service
                     ];
                 }
                 $byKey[$composite]['conversions'] = (int)($row['conversions'] ?? 0);
+                $byKey[$composite]['optins'] = (int)($row['optins'] ?? 0);
                 $byKey[$composite]['revenue'] = (float)($row['revenue'] ?? 0);
             }
             $convStmt->close();
@@ -3350,6 +3601,8 @@ class CampaignStatsV2Service
             }
             while ($row = $res->fetch_assoc()) {
                 if ((int) ($row['exclude_from_stats'] ?? 0) === 1) {
+                    $botKey = CampaignStatsExpressions::normalizeGroupValue((string) ($row['group_key'] ?? 'N/A'));
+                    $this->leanBots[$botKey] = ($this->leanBots[$botKey] ?? 0) + 1;
                     continue;
                 }
                 $key = (string) ($row['group_key'] ?? 'N/A');
@@ -3610,9 +3863,13 @@ class CampaignStatsV2Service
         $stmt->bind_param($types, ...$params);
         $stmt->execute();
         $result = $stmt->get_result();
+        $folded = null;
         while ($row = $result->fetch_assoc()) {
             $key = (string) ($row['group_key'] ?? 'N/A');
-            if (!isset($byKey[$key])) {
+            $botKey = CampaignStatsExpressions::normalizeGroupValue($key);
+            $this->leanBots[$botKey] = ($this->leanBots[$botKey] ?? 0) + (int) ($row['clicks'] ?? 0);
+            $key = $this->matchLeanKey($byKey, $key, $folded);
+            if ($key === null) {
                 continue;
             }
             $byKey[$key]['clicks'] = max(0, (int) $byKey[$key]['clicks'] - (int) ($row['clicks'] ?? 0));
@@ -3671,13 +3928,17 @@ class CampaignStatsV2Service
         $stmt->bind_param($types, ...$params);
         $stmt->execute();
         $result = $stmt->get_result();
+        $folded = null;
         while ($row = $result->fetch_assoc()) {
             $keyParts = [];
             foreach ($dimensions as $i => $_) {
                 $keyParts[] = (string) ($row["dim{$i}_key"] ?? 'N/A');
             }
             $composite = implode("\x1f", $keyParts);
-            if (!isset($byKey[$composite])) {
+            $botKey = implode("\x1f", array_map([CampaignStatsExpressions::class, 'normalizeGroupValue'], $keyParts));
+            $this->leanBots[$botKey] = ($this->leanBots[$botKey] ?? 0) + (int) ($row['clicks'] ?? 0);
+            $composite = $this->matchLeanKey($byKey, $composite, $folded);
+            if ($composite === null) {
                 continue;
             }
             $byKey[$composite]['clicks'] = max(0, (int) $byKey[$composite]['clicks'] - (int) ($row['clicks'] ?? 0));
@@ -3714,13 +3975,12 @@ class CampaignStatsV2Service
         string $parentTypes,
         array $parentParams
     ): void {
-        $convWhere = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+        [$convSelectSql, $convWhere] = $this->leanConversionSelect();
         $cvTo = gmdate('Y-m-d H:i:s', strtotime($utcTo . ' UTC') + 14 * 86400);
         $convForce = $this->conversionsTsForceIndex();
         $sql = "
             SELECT {$groupExpr} AS group_key,
-                   COUNT(*) AS conversions,
-                   COALESCE(SUM({$this->conversionAmountSql('cv')}), 0) AS revenue
+                   {$convSelectSql}
             FROM conversions cv{$convForce}
             INNER JOIN clicks cl ON cl.click_id = cv.click_id
             WHERE cv.ts >= ? AND cv.ts <= ?
@@ -3744,9 +4004,50 @@ class CampaignStatsV2Service
                 continue;
             }
             $byKey[$key]['conversions'] = (int) ($row['conversions'] ?? 0);
+            $byKey[$key]['optins'] = (int) ($row['optins'] ?? 0);
             $byKey[$key]['revenue'] = (float) ($row['revenue'] ?? 0);
         }
         $stmt->close();
+    }
+
+    /**
+     * Conversions, opt-ins and revenue in one pass over conversion rows.
+     *
+     * @return array{0: string, 1: string} select list, WHERE fragment
+     */
+    private function leanConversionSelect(): array
+    {
+        $conv = ConversionStatsClassifier::conversionCountCaseSql('cv.event_key', $this->db);
+        $opt = ConversionStatsClassifier::optinCountCaseSql('cv.event_key');
+        $rev = ConversionStatsClassifier::conversionRevenueCaseSql('cv.event_key', $this->conversionAmountSql('cv'), $this->db);
+        $where = ConversionStatsClassifier::conversionWhereSql('cv.event_key', $this->db);
+
+        return [
+            "COALESCE(SUM({$conv}), 0) AS conversions, COALESCE(SUM({$opt}), 0) AS optins, COALESCE(SUM({$rev}), 0) AS revenue",
+            "({$where} OR ({$opt}) = 1)",
+        ];
+    }
+
+    /**
+     * Case-insensitive GROUP BY can return a different spelling from each scan.
+     *
+     * @param array<array-key, mixed> $byKey
+     * @param array<array-key, string>|null $folded
+     */
+    private function matchLeanKey(array $byKey, string $key, ?array &$folded): ?string
+    {
+        if (isset($byKey[$key])) {
+            return $key;
+        }
+        if ($folded === null) {
+            $folded = [];
+            foreach (array_keys($byKey) as $k) {
+                $folded[CampaignStatsBotCounts::lower((string) $k)] = (string) $k;
+            }
+        }
+        $hit = $folded[CampaignStatsBotCounts::lower($key)] ?? null;
+
+        return ($hit !== null && isset($byKey[$hit])) ? $hit : null;
     }
 
     /**
@@ -4082,9 +4383,10 @@ class CampaignStatsV2Service
         $gaCase = '0';
         $fbJoins = '';
         if ($needsScopedCost) {
-            $fbCase = CampaignStatsCostSql::perClickFacebookCostCase($clicksTable);
-            $gaCase = CampaignStatsCostSql::perClickGoogleCostCase($clicksTable);
-            $fbJoins = CampaignStatsCostSql::scopedApiCostJoins($clicksTable)['joins'];
+            $scopedCost = CampaignStatsCostSql::campaignScopedCost($this->db, $clicksTable, $campaignId, $utcFrom, $utcTo);
+            $fbCase = $scopedCost['fb'];
+            $gaCase = $scopedCost['ga'];
+            $fbJoins = $scopedCost['joins'];
         }
         $filterKeys = $this->filterableKeys($campaignId, $dateFrom, $dateTo, $userTimezone);
         $visitors = CampaignStatsExpressions::visitorCountExpr('cl', 'ts', $usePersistedFlag);
@@ -4115,9 +4417,10 @@ class CampaignStatsV2Service
 
         [$filterSql, $filterTypes, $filterParams] = $filters->clickFilterSql($this->db, 'cl', $filterKeys);
 
+        // Not aliased "hour": GROUP BY hour would bind to a cost table's hour column.
         $sql = "
             SELECT
-                {$hourExpr} AS hour,
+                {$hourExpr} AS chart_hour,
                 {$visitors} AS visitors,
                 {$actionClicks} AS clicks,
                 {$conversions} AS conversions,
@@ -4131,28 +4434,16 @@ class CampaignStatsV2Service
             " . CampaignStatsExpressions::conversionsAggJoin('cl', $clicksTable, true, $this->db) . "
             {$fbJoins}
             WHERE cl.campaign_id = ? AND cl.ts >= ? AND cl.ts <= ?{$filterSql}
-            GROUP BY hour
-            ORDER BY hour ASC
+            GROUP BY chart_hour
+            ORDER BY chart_hour ASC
         ";
 
         if ($needsScopedCost) {
             $types = $hourBindPrefix;
             $params = $hourBindParams;
-            $joinPrefix = str_repeat('s', CampaignStatsCostSql::SCOPED_JOIN_DATE_BINDS);
-            $joinDates = [];
-            for ($i = 0; $i < (int) (CampaignStatsCostSql::SCOPED_JOIN_DATE_BINDS / 2); $i++) {
-                $joinDates[] = $utcFrom;
-                $joinDates[] = $utcTo;
-            }
-            $convPrefix = 'iss';
-            $types .= $convPrefix . $joinPrefix . 'iss' . $filterTypes;
-            $params = array_merge(
-                $params,
-                [$campaignId, $utcFrom, $utcTo],
-                $joinDates,
-                [$campaignId, $utcFrom, $utcTo],
-                $filterParams
-            );
+            $types .= 'iss';
+            $types .= str_repeat('s', count($scopedCost['binds'])) . 'iss' . $filterTypes;
+            $params = array_merge($params, [$campaignId, $utcFrom, $utcTo], $scopedCost['binds'], [$campaignId, $utcFrom, $utcTo], $filterParams);
         } else {
             $types = $hourBindPrefix . 'iss' . 'iss' . $filterTypes;
             $params = array_merge(
@@ -4170,7 +4461,7 @@ class CampaignStatsV2Service
 
         $byHour = array_fill(0, 24, ['visitors' => 0, 'clicks' => 0, 'conversions' => 0, 'revenue' => 0.0, 'cost' => 0.0]);
         while ($row = $result->fetch_assoc()) {
-            $hour = (int)($row['hour'] ?? -1);
+            $hour = (int)($row['chart_hour'] ?? -1);
             if ($hour < 0 || $hour > 23) {
                 continue;
             }
@@ -4429,9 +4720,10 @@ class CampaignStatsV2Service
         $gaCase = '0';
         $fbJoins = '';
         if ($needsScopedCost) {
-            $fbCase = CampaignStatsCostSql::perClickFacebookCostCase($clicksTable);
-            $gaCase = CampaignStatsCostSql::perClickGoogleCostCase($clicksTable);
-            $fbJoins = CampaignStatsCostSql::scopedApiCostJoins($clicksTable)['joins'];
+            $scopedCost = CampaignStatsCostSql::campaignScopedCost($this->db, $clicksTable, $campaignId, $utcFrom, $utcTo);
+            $fbCase = $scopedCost['fb'];
+            $gaCase = $scopedCost['ga'];
+            $fbJoins = $scopedCost['joins'];
         }
         $visitors = CampaignStatsExpressions::visitorCountExpr('cl', 'ts', $usePersistedFlag);
         $actionClicks = CampaignStatsExpressions::actionClicksCountExpr('cl', 'ts', $usePersistedFlag);
@@ -4500,20 +4792,10 @@ class CampaignStatsV2Service
         if ($needsScopedCost) {
             // Join date binds sit between SELECT CASE placeholders and WHERE binds.
             // Order: CASE → conversionsAggJoin → scoped cost joins → WHERE.
-            $joinTypes = str_repeat('s', CampaignStatsCostSql::SCOPED_JOIN_DATE_BINDS);
-            $joinDates = [];
-            for ($i = 0; $i < (int) (CampaignStatsCostSql::SCOPED_JOIN_DATE_BINDS / 2); $i++) {
-                $joinDates[] = $utcFrom;
-                $joinDates[] = $utcTo;
-            }
-            $types = $caseBindTypes . 'iss' . $joinTypes . 'iss' . $filterTypes;
-            $params = array_merge(
-                $caseBindParams,
-                [$campaignId, $utcFrom, $utcTo],
-                $joinDates,
-                [$campaignId, $utcFrom, $utcTo],
-                $filterParams
-            );
+            $types = $caseBindTypes . 'iss';
+            $params = $caseBindParams;
+            $types .= str_repeat('s', count($scopedCost['binds'])) . 'iss' . $filterTypes;
+            $params = array_merge($params, [$campaignId, $utcFrom, $utcTo], $scopedCost['binds'], [$campaignId, $utcFrom, $utcTo], $filterParams);
         } else {
             $types = $caseBindTypes . 'iss' . 'iss' . $filterTypes;
             $params = array_merge(
